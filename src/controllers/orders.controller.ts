@@ -541,6 +541,7 @@ async function notifyNewOrder(orderId: string, orderNumber: string, attempt: any
         message: `${qty} item${qty === 1 ? '' : 's'} · ${money(total, attempt.currency)} — ${names}. Prepare it and add tracking when it ships.`,
         type: 'order_status',
         link: links.vendorOrder(orderNumber),
+        zh: { title: `新订单 ${orderNumber}`, message: `${qty} 件 · ${money(total, attempt.currency)} — ${names}。请开始准备，并在订单页面更新生产进度。` },
       });
     }
 
@@ -555,6 +556,7 @@ async function notifyNewOrder(orderId: string, orderNumber: string, attempt: any
           title: `Out of stock: ${product?.title ?? 'a product'}`,
           message: `${v.color ? `"${v.color}" ` : ''}just sold out, so shoppers can't buy it until you add stock.`,
           type: 'stock',
+          zh: { title: `已售罄：${product?.title ?? '一件商品'}`, message: `${v.color ? `"${v.color}" ` : ''}刚刚售罄，补充库存前买家无法购买。` },
           link: links.vendorProducts,
         });
       }
@@ -899,6 +901,7 @@ export const submitReturnRequest = async (req: Request, res: Response) => {
         title: `Return requested on ${orderNumber}`,
         message: `The customer wants to return ${title}: "${String(reason).trim().slice(0, 200)}". Nooi will decide and let you know.`,
         type: 'return', link: links.vendorReturns,
+        zh: { title: `订单 ${orderNumber} 有退货申请`, message: `买家希望退回 ${title}："${String(reason).trim().slice(0, 200)}"。请在“退货”页面说明您的意见，Nooi 会作出决定并通知您。` },
       });
       await notifyAdmins({
         title: `New return request · ${orderNumber}`,

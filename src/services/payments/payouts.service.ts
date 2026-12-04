@@ -58,11 +58,19 @@ async function notifyPayout(payoutId: string, status: string, previous: string |
     returned:  { title: `Payout of ${amount} was returned by the bank`, message: 'The amount is payable again — check your bank details in Payments.' },
     canceled:  { title: `Payout of ${amount} was cancelled`, message: 'The amount is payable again and will go in the next payout.' },
   };
+  const zh: Record<string, { title: string; message: string }> = {
+    queued:    { title: `${amount} 货款已发出`, message: 'Nooi 已将您的收入汇往您的银行，通常 1–2 个工作日到账。' },
+    initiated: { title: `${amount} 货款已发出`, message: 'Nooi 已将您的收入汇往您的银行，通常 1–2 个工作日到账。' },
+    paid:      { title: `${amount} 货款已付`, message: '银行转账已完成，请查看您的银行账户。' },
+    failed:    { title: `${amount} 货款付款失败`, message: `${reason ? `${reason}。` : ''}该金额可再次结算，请在“收款”页面检查银行信息。` },
+    returned:  { title: `${amount} 货款被银行退回`, message: '该金额可再次结算，请在“收款”页面检查银行信息。' },
+    canceled:  { title: `${amount} 货款已取消`, message: '该金额可再次结算，将在下一次付款中支付。' },
+  };
   const n = byStatus[status];
   // queued → initiated is the same news twice; only say it once.
   if (!n || (status === 'initiated' && previous === 'queued')) return;
   await notify(payout.vendor_id, {
-    ...n, type: 'payout', link: links.vendorPayments,
+    ...n, zh: zh[status], type: 'payout', link: links.vendorPayments,
     essential: ['failed', 'returned', 'canceled'].includes(status),
   });
 }
@@ -110,7 +118,11 @@ export async function createVendorPayout(vendorId: string, adminId: string) {
   // Catch a non-Saudi mobile here, with a message that says so, rather than
   // claiming the earnings and getting a bare "Data validation failed" back.
   const { data: acct } = await supabase.from('vendor_payout_accounts')
-    .select('mobile').eq('vendor_id', vendorId).maybeSingle();
+    .select('mobile, kind').eq('vendor_id', vendorId).maybeSingle();
+  // Moyasar pays Saudi IBANs only; international accounts are paid by bank transfer.
+  if (acct?.kind === 'international') {
+    throw new PayoutError('This vendor has an international bank account. Pay them by bank transfer from Nooi\'s bank; automatic payouts only go to Saudi IBANs.', 409);
+  }
   if (acct && !/^05\d{8}$/.test(saudiMobileLocal(acct.mobile || ''))) {
     throw new PayoutError('The vendor\'s payout mobile must be a Saudi number (05XXXXXXXX). Ask them to update it in Payments.', 409);
   }

@@ -161,15 +161,18 @@ export async function getVendorById(req: AuthRequest, res: Response) {
 function vendorStatusNotice(status: string, reason?: string | null) {
   if (status === 'approved') {
     return { title: 'Your vendor account is approved', type: 'vendor_approval' as const, essential: true, link: links.vendorProducts,
-      message: 'You can now list products on Nooi. Add your first listing from your dashboard.' };
+      message: 'You can now list products on Nooi. Add your first listing from your dashboard.',
+      zh: { title: '您的商家账户已通过审核', message: '您现在可以在 Nooi 上架商品了。请在工作台创建第一个商品。' } };
   }
   if (status === 'rejected') {
     return { title: 'About your vendor application', type: 'vendor_approval' as const, essential: true, link: '/sell/not-approved',
-      message: String(reason || 'Your application was not approved.') };
+      message: String(reason || 'Your application was not approved.'),
+      zh: { title: '关于您的商家申请', message: String(reason || '您的申请未获通过。') } };
   }
   if (status === 'suspended') {
     return { title: 'Your vendor account has been suspended', type: 'vendor_approval' as const, essential: true, link: '/sell/support',
-      message: 'Your listings are hidden and you can\'t take new orders. Contact Nooi support for details.' };
+      message: 'Your listings are hidden and you can\'t take new orders. Contact Nooi support for details.',
+      zh: { title: '您的商家账户已被暂停', message: '您的商品已隐藏，暂时无法接收新订单。详情请联系 Nooi 客服。' } };
   }
   return { title: 'Your vendor account was updated', type: 'vendor_approval' as const, essential: true, link: links.vendorDashboard,
     message: `Your account status is now ${status}.` };
@@ -1544,7 +1547,7 @@ export async function getVendorDirectory(req: AuthRequest, res: Response) {
 /** What a returns row needs, with the order and goods it refers to. */
 const RETURN_COLUMNS = `
   id, order_id, order_item_id, user_id, reason, photo_urls, status,
-  refund_amount, decided_by, decided_at, decision_note, stripe_refund_id,
+  refund_amount, decided_by, decided_at, decision_note, stripe_refund_id, vendor_response,
   created_at, updated_at
 `;
 
@@ -1850,8 +1853,9 @@ export async function refundReturn(req: AuthRequest, res: Response) {
         .select('retailer_id, products ( title )').eq('id', ret.order_item_id).maybeSingle();
       await notify(await vendorIdForRetailer((oi as any)?.retailer_id), {
         title: `Return refunded on ${order.order_number}`,
-        message: `Nooi approved the return of ${(oi as any)?.products?.title ?? 'an item'} and refunded the customer. It has been taken out of your earnings; the customer sends the item back to you.`,
+        message: `Nooi approved the return of ${(oi as any)?.products?.title ?? 'an item'} and refunded the customer. It has been taken out of your earnings. Nooi will tell you what happens to the item.`,
         type: 'return', link: links.vendorReturns,
+        zh: { title: `订单 ${order.order_number} 退货已退款`, message: `Nooi 已批准 ${(oi as any)?.products?.title ?? '一件商品'} 的退货并退款给买家，该金额已从您的收入中扣除。Nooi 会告诉您商品如何处理。` },
       });
     }
 
@@ -2299,7 +2303,7 @@ export async function getPaymentsOverview(req: AuthRequest, res: Response) {
     const [{ data: orders }, { data: earnings }, { data: accounts }, { data: payouts }] = await Promise.all([
       supabase.from('orders').select('id, total_amount, tax_amount, currency, status, approved_at, payment_provider'),
       supabase.from('vendor_earnings').select('vendor_id, kind, status, gross_minor, commission_minor, net_minor'),
-      supabase.from('vendor_payout_accounts').select('vendor_id, account_holder, iban, bank_name, city, verified_at'),
+      supabase.from('vendor_payout_accounts').select('vendor_id, kind, account_holder, iban, account_number, swift_bic, bank_name, city, verified_at'),
       supabase.from('vendor_payouts').select('vendor_id, status, amount_minor, created_at').order('created_at', { ascending: false }),
     ]);
 
@@ -2335,7 +2339,7 @@ export async function getPaymentsOverview(req: AuthRequest, res: Response) {
         paid: fromMinor(sum.paid_minor),
         commission: fromMinor(sum.commission_minor),
         account: acct ? {
-          holder: acct.account_holder, iban_masked: maskIban(acct.iban), bank_name: acct.bank_name,
+          holder: acct.account_holder, iban_masked: acct.kind === 'international' ? `${acct.swift_bic} •••• ${String(acct.account_number).slice(-4)} (international)` : maskIban(acct.iban), bank_name: acct.bank_name,
           verified: Boolean(acct.verified_at),
         } : null,
         last_payout: lastPayoutOf.get(vid) ?? null,
@@ -2455,22 +2459,26 @@ export async function getVendorPayoutAccount(req: AuthRequest, res: Response) {
 export async function verifyVendorPayoutAccount(req: AuthRequest, res: Response) {
   const vendorId = req.params.id as string;
   const adminId = req.user?.id;
-  const { data: acct } = await supabase.from('vendor_payout_accounts').select('iban, updated_at').eq('vendor_id', vendorId).maybeSingle();
+  const { data: acct } = await supabase.from('vendor_payout_accounts').select('iban, account_number, kind, updated_at').eq('vendor_id', vendorId).maybeSingle();
   if (!acct) return res.status(404).json({ success: false, error: 'This vendor has not added a bank account.' });
   // Only the version the admin looked at: if the vendor changed it since, refuse.
-  if (req.body?.iban && String(req.body.iban).replace(/\s/g, '').toUpperCase() !== acct.iban) {
+  const current = acct.kind === 'international' ? acct.account_number : acct.iban;
+  const looked = req.body?.iban ?? req.body?.account_number;
+  if (looked && String(looked).replace(/\s/g, '').toUpperCase() !== current) {
     return res.status(409).json({ success: false, error: 'The bank account changed while you were checking it. Reload and check again.' });
   }
   const now = new Date().toISOString();
   const { error } = await supabase.from('vendor_payout_accounts')
-    .update({ verified_at: now, verified_by: adminId, updated_at: now }).eq('vendor_id', vendorId).eq('iban', acct.iban);
+    .update({ verified_at: now, verified_by: adminId, updated_at: now }).eq('vendor_id', vendorId).eq('updated_at', acct.updated_at);
   if (error) return res.status(400).json({ success: false, error: error.message });
   await supabase.from('vendor_profiles').update({ payout_connected: true }).eq('id', vendorId);
-  await audit(req, 'vendor.payout_account_verified', 'vendor', vendorId, `Verified payout account ${maskIban(acct.iban)}`);
+  const shown = acct.kind === 'international' ? `•••• ${String(acct.account_number).slice(-4)}` : maskIban(acct.iban);
+  await audit(req, 'vendor.payout_account_verified', 'vendor', vendorId, `Verified payout account ${shown}`);
   await notify(vendorId, {
     title: 'Bank account verified',
-    message: `Payouts will be sent to ${maskIban(acct.iban)}.`,
+    message: `Payouts will be sent to ${shown}.`,
     type: 'payout', link: links.vendorPayments,
+    zh: { title: '银行账户已核实', message: `货款将付至 ${shown}。` },
   });
   return res.json({ success: true, message: 'Bank account verified' });
 }
@@ -2521,6 +2529,7 @@ export async function markShipmentDelivered(req: AuthRequest, res: Response) {
       title: `Delivery confirmed for ${order?.order_number ?? 'an order'}`,
       message: 'Nooi confirmed your shipment was delivered. Your earnings on it become payable after the holding period.',
       type: 'shipment', link: links.vendorOrder(order?.order_number),
+      zh: { title: `${order?.order_number ?? '订单'} 已确认送达`, message: 'Nooi 已确认货物送达。保留期结束后，该订单的收入即可结算。' },
     });
     return res.json({ success: true, message: 'Marked delivered' });
   } catch (err) {

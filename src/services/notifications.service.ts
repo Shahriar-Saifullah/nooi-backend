@@ -27,6 +27,8 @@ export interface NotificationInput {
   /** Sent even if the person turned this type off: money (refunds,
    *  cancellations, payment problems) and account decisions. */
   essential?: boolean;
+  /** Simplified Chinese, used when the recipient chose 中文 (profiles.language). */
+  zh?: { title: string; message: string };
 }
 
 /**
@@ -67,11 +69,23 @@ export const links = {
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-function row(userId: string, n: NotificationInput) {
+/** Who of these people reads Chinese (profiles.language = 'zh'). */
+async function chineseReaders(userIds: string[], n: NotificationInput): Promise<Set<string>> {
+  if (!n.zh || !userIds.length) return new Set();
+  try {
+    const { data } = await supabase.from('profiles').select('id, language').in('id', userIds);
+    return new Set((data ?? []).filter((p: any) => p.language === 'zh').map((p: any) => p.id));
+  } catch {
+    return new Set();
+  }
+}
+
+function row(userId: string, n: NotificationInput, zh = false) {
+  const text = zh && n.zh ? n.zh : n;
   return {
     user_id: userId,
-    title: clip(n.title, 140),
-    message: clip(n.message || '', 600),
+    title: clip(text.title, 140),
+    message: clip(text.message || '', 600),
     type: n.type,
     link_url: n.link ?? null,
   };
@@ -81,7 +95,8 @@ export async function notify(userId: string | null | undefined, n: NotificationI
   if (!userId) return;
   try {
     if (!n.essential && (await mutedFor([userId], n.type)).has(userId)) return;
-    const { error } = await supabase.from('notifications').insert(row(userId, n));
+    const zh = (await chineseReaders([userId], n)).has(userId);
+    const { error } = await supabase.from('notifications').insert(row(userId, n, zh));
     if (error) console.warn('[notify] insert failed:', error.message);
   } catch (e: any) {
     console.warn('[notify] failed:', e?.message || e);
@@ -97,7 +112,8 @@ export async function notifyMany(userIds: Array<string | null | undefined>, n: N
       ids = ids.filter(id => !muted.has(id));
       if (!ids.length) return;
     }
-    const { error } = await supabase.from('notifications').insert(ids.map(id => row(id, n)));
+    const zh = await chineseReaders(ids, n);
+    const { error } = await supabase.from('notifications').insert(ids.map(id => row(id, n, zh.has(id))));
     if (error) console.warn('[notify] batch insert failed:', error.message);
   } catch (e: any) {
     console.warn('[notify] batch failed:', e?.message || e);
