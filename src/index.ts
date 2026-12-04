@@ -24,6 +24,7 @@ import favouriteRoutes      from './routes/favourites.routes';
 import renderRoutes         from './routes/render.routes';
 import tourRoutes           from './routes/tour.routes';
 import factoryRoutes        from './routes/factory.routes';
+import { sweepDocumentReminders } from './controllers/vendorSettings.controller';
 import { errorHandler }     from './middleware/errorHandler';
 import { startModelWorker } from './services/model3d';
 import { stripeWebhookHandler, moyasarWebhookHandler } from './controllers/orders.controller';
@@ -85,6 +86,10 @@ if (process.env.NODE_ENV !== 'test') {
     console.log(`Nooi backend running on port ${PORT}`);
   });
   startModelWorker();
+  // Vendor document expiry reminders (30 days ahead, and on expiry): twice a day.
+  const sweep = () => sweepDocumentReminders().catch(err => console.error('[documents] reminder sweep failed', err?.message || err));
+  setTimeout(sweep, 60_000);
+  setInterval(sweep, 12 * 60 * 60 * 1000).unref();
 }
 
 export default app;

@@ -7,6 +7,13 @@
  *                       counter made to length). The shopper picks a width
  *                       between the vendor's min and max; stretching the piece
  *                       in the 3D room does the same.
+ *   per-m² pricing      the price is per square metre. Either the shopper
+ *                       enters width × height within the vendor's ranges
+ *                       (windows, doors, glass: sqm_mode "dimensions"), or
+ *                       an area (tiles, flooring: "area"). A minimum area can
+ *                       be charged (small pieces cost the same to make).
+ *   per-set pricing     priced like a piece, sold as a set; the listing says
+ *                       what one set contains.
  *   options             vendor-defined groups — fabric, legs, handles, colour
  *                       code, texture … — each choice with a swatch and an
  *                       extra price (per piece, or per metre when the listing
@@ -20,7 +27,29 @@
  * Pure, no imports.
  */
 
-export type PriceUnit = "unit" | "metre";
+export type PriceUnit = "unit" | "metre" | "sqm" | "set";
+export type SqmMode = "dimensions" | "area";
+/** A stored price_unit, defensively. */
+export const priceUnitOf = (v: unknown): PriceUnit => (v === "metre" || v === "sqm" || v === "set" ? v : "unit");
+
+/** A product row's pricing fields, as priceLine wants them. */
+export function pricingOf(p: Record<string, unknown> | null | undefined): ListingPricing {
+  const n = (v: unknown) => (v === null || v === undefined || v === "" ? null : Number.isFinite(Number(v)) ? Number(v) : null);
+  return {
+    price_unit: priceUnitOf(p?.price_unit),
+    min_width_cm: n(p?.min_width_cm), max_width_cm: n(p?.max_width_cm),
+    min_height_cm: n(p?.min_height_cm), max_height_cm: n(p?.max_height_cm),
+    sqm_mode: p?.sqm_mode === "area" ? "area" : p?.sqm_mode === "dimensions" ? "dimensions" : null,
+    min_area_m2: n(p?.min_area_m2),
+    set_contents: typeof p?.set_contents === "string" ? p.set_contents : null,
+  };
+}
+export const PRICE_UNITS: { id: PriceUnit; name: string; short: string }[] = [
+  { id: "unit", name: "Per piece", short: "piece" },
+  { id: "set", name: "Per set", short: "set" },
+  { id: "metre", name: "Per metre of width", short: "m" },
+  { id: "sqm", name: "Per square metre", short: "m²" },
+];
 
 export type OptionKind = "fabric" | "colour" | "finish" | "legs" | "handles" | "texture" | "other";
 export const OPTION_KINDS: { id: OptionKind; name: string }[] = [
@@ -57,16 +86,30 @@ export interface ListingPricing {
   price_unit: PriceUnit;
   min_width_cm: number | null;
   max_width_cm: number | null;
+  /** per m², sqm_mode "dimensions" */
+  min_height_cm?: number | null;
+  max_height_cm?: number | null;
+  sqm_mode?: SqmMode | null;
+  /** per m²: charged at least this area per piece */
+  min_area_m2?: number | null;
+  /** per set: what one set contains */
+  set_contents?: string | null;
 }
 
 export interface LineConfig {
   width_cm?: number;
+  /** per m² by dimensions */
+  height_cm?: number;
+  /** per m² by area */
+  area_m2?: number;
   options?: Record<string, string>;
 }
 
 export const MAX_GROUPS = 6;
 export const MAX_CHOICES = 30;
 export const WIDTH_LIMITS = { min: 20, max: 1500 } as const;
+export const HEIGHT_LIMITS = { min: 20, max: 600 } as const;
+export const AREA_LIMITS = { min: 0.1, max: 5000 } as const;
 
 const ID_RE = /^[a-z0-9-]{1,40}$/;
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -127,7 +170,28 @@ export function cleanOptionGroups(raw: unknown): OptionGroup[] {
 /** Vendor input → stored pricing. `listedWidthCm` is the listing's own width. */
 export function cleanPricing(raw: unknown, listedWidthCm: number | null | undefined): ListingPricing {
   const r = (raw ?? {}) as Record<string, unknown>;
-  if (r.price_unit !== "metre") return { price_unit: "unit", min_width_cm: null, max_width_cm: null };
+  const none = { min_height_cm: null, max_height_cm: null, sqm_mode: null, min_area_m2: null, set_contents: null };
+  if (r.price_unit === "set") {
+    const contents = str(r.set_contents, 300);
+    return { price_unit: "set", min_width_cm: null, max_width_cm: null, ...none, set_contents: contents || null };
+  }
+  if (r.price_unit === "sqm") {
+    const mode: SqmMode = r.sqm_mode === "area" ? "area" : "dimensions";
+    const minArea = Number(r.min_area_m2);
+    const area = Number.isFinite(minArea) && minArea > 0 ? Math.min(100, Math.round(minArea * 100) / 100) : null;
+    if (mode === "area") return { price_unit: "sqm", min_width_cm: null, max_width_cm: null, ...none, sqm_mode: "area", min_area_m2: area };
+    const range = (lo: unknown, hi: unknown, lim: { min: number; max: number }, dLo: number, dHi: number): [number, number] => {
+      const c = (n: number) => Math.round(Math.max(lim.min, Math.min(lim.max, n)));
+      let a = Number(lo), b = Number(hi);
+      a = Number.isFinite(a) && a > 0 ? c(a) : dLo;
+      b = Number.isFinite(b) && b > 0 ? c(b) : dHi;
+      return a > b ? [b, a] : [a, b];
+    };
+    const [wMin, wMax] = range(r.min_width_cm, r.max_width_cm, WIDTH_LIMITS, 40, 300);
+    const [hMin, hMax] = range(r.min_height_cm, r.max_height_cm, HEIGHT_LIMITS, 40, 300);
+    return { price_unit: "sqm", min_width_cm: wMin, max_width_cm: wMax, min_height_cm: hMin, max_height_cm: hMax, sqm_mode: "dimensions", min_area_m2: area, set_contents: null };
+  }
+  if (r.price_unit !== "metre") return { price_unit: "unit", min_width_cm: null, max_width_cm: null, ...none };
   const clamp = (n: number) => Math.round(Math.max(WIDTH_LIMITS.min, Math.min(WIDTH_LIMITS.max, n)));
   const w = Number(listedWidthCm) > 0 ? Number(listedWidthCm) : 200;
   let min = Number(r.min_width_cm);
@@ -135,7 +199,7 @@ export function cleanPricing(raw: unknown, listedWidthCm: number | null | undefi
   min = Number.isFinite(min) && min > 0 ? clamp(min) : clamp(w * 0.5);
   max = Number.isFinite(max) && max > 0 ? clamp(max) : clamp(w * 2.5);
   if (min > max) [min, max] = [max, min];
-  return { price_unit: "metre", min_width_cm: min, max_width_cm: max };
+  return { price_unit: "metre", min_width_cm: min, max_width_cm: max, ...none };
 }
 
 /** A cart line's config, normalised (whole cm, short string ids). */
@@ -144,6 +208,10 @@ export function normalizeConfig(raw: unknown): LineConfig {
   const out: LineConfig = {};
   const w = Number(r.width_cm);
   if (r.width_cm != null && Number.isFinite(w) && w > 0) out.width_cm = Math.round(w);
+  const h = Number(r.height_cm);
+  if (r.height_cm != null && Number.isFinite(h) && h > 0) out.height_cm = Math.round(h);
+  const a = Number(r.area_m2);
+  if (r.area_m2 != null && Number.isFinite(a) && a > 0) out.area_m2 = Math.round(a * 100) / 100;
   if (r.options && typeof r.options === "object" && !Array.isArray(r.options)) {
     const entries = Object.entries(r.options as Record<string, unknown>)
       .filter(([g, c]) => ID_RE.test(g) && typeof c === "string" && ID_RE.test(c))
@@ -158,6 +226,8 @@ export function configKey(cfg: LineConfig | null | undefined): string {
   if (!cfg) return "";
   const parts: string[] = [];
   if (cfg.width_cm != null) parts.push(`w${Math.round(cfg.width_cm)}`);
+  if (cfg.height_cm != null) parts.push(`h${Math.round(cfg.height_cm)}`);
+  if (cfg.area_m2 != null) parts.push(`a${Math.round(cfg.area_m2 * 100) / 100}`);
   for (const [g, c] of Object.entries(cfg.options ?? {}).sort(([a], [b]) => a.localeCompare(b))) parts.push(`${g}=${c}`);
   return parts.join("|");
 }
@@ -174,10 +244,13 @@ export type PriceResult =
       unit_price: number;
       /** what was actually priced: width used and every group's choice */
       width_cm: number | null;
+      height_cm?: number | null;
+      /** per m²: the area charged per piece */
+      area_m2?: number | null;
       choices: { group: string; group_name: string; choice: string; choice_name: string; code?: string; price_delta: number }[];
       label: string;
     }
-  | { ok: false; error: "WIDTH_OUT_OF_RANGE" | "OPTION_UNKNOWN"; message: string };
+  | { ok: false; error: "WIDTH_OUT_OF_RANGE" | "HEIGHT_OUT_OF_RANGE" | "AREA_OUT_OF_RANGE" | "OPTION_UNKNOWN"; message: string };
 
 /**
  * The price of one piece with this config. `basePrice` is the variant's price:
@@ -195,7 +268,27 @@ export function priceLine(listing: ConfigurableListing, basePrice: number, cfg: 
       return { ok: false, error: "WIDTH_OUT_OF_RANGE", message: `Choose a width between ${min} and ${max} cm.` };
     }
   }
-  const factor = perMetre && width != null ? width / 100 : 1;
+  let factor = perMetre && width != null ? width / 100 : 1;
+  let height: number | null = null;
+  let area: number | null = null;
+  if (listing.price_unit === "sqm") {
+    if (listing.sqm_mode === "area") {
+      area = cfg?.area_m2 != null ? Math.round(cfg.area_m2 * 100) / 100 : 1;
+      if (area < AREA_LIMITS.min || area > AREA_LIMITS.max) {
+        return { ok: false, error: "AREA_OUT_OF_RANGE", message: `Enter an area between ${AREA_LIMITS.min} and ${AREA_LIMITS.max} m².` };
+      }
+    } else {
+      width = cfg?.width_cm != null ? Math.round(cfg.width_cm) : listing.min_width_cm ?? 100;
+      height = cfg?.height_cm != null ? Math.round(cfg.height_cm) : listing.min_height_cm ?? 100;
+      const wMin = listing.min_width_cm ?? WIDTH_LIMITS.min, wMax = listing.max_width_cm ?? WIDTH_LIMITS.max;
+      const hMin = listing.min_height_cm ?? HEIGHT_LIMITS.min, hMax = listing.max_height_cm ?? HEIGHT_LIMITS.max;
+      if (width < wMin || width > wMax) return { ok: false, error: "WIDTH_OUT_OF_RANGE", message: `Choose a width between ${wMin} and ${wMax} cm.` };
+      if (height < hMin || height > hMax) return { ok: false, error: "HEIGHT_OUT_OF_RANGE", message: `Choose a height between ${hMin} and ${hMax} cm.` };
+      area = Math.round(((width * height) / 10000) * 100) / 100;
+    }
+    area = Math.max(area, listing.min_area_m2 ?? 0);
+    factor = area;
+  }
 
   const choices: Extract<PriceResult, { ok: true }>["choices"] = [];
   for (const g of listing.options ?? []) {
@@ -211,8 +304,10 @@ export function priceLine(listing: ConfigurableListing, basePrice: number, cfg: 
   const delta = choices.reduce((a, c) => a + c.price_delta, 0);
   const unit = r2(Math.max(0, (Number(basePrice) + delta) * factor));
   const label = [
-    width != null ? `${width} cm wide` : null,
+    listing.price_unit === "sqm" && listing.sqm_mode !== "area" && width != null && height != null ? `${width} × ${height} cm (${area} m²)` : null,
+    listing.price_unit === "sqm" && listing.sqm_mode === "area" ? `${area} m²` : null,
+    listing.price_unit !== "sqm" && width != null ? `${width} cm wide` : null,
     ...choices.map(c => `${c.group_name}: ${c.choice_name}${c.code ? ` (${c.code})` : ""}`),
   ].filter(Boolean).join(" · ");
-  return { ok: true, unit_price: unit, width_cm: width, choices, label };
+  return { ok: true, unit_price: unit, width_cm: width, height_cm: height, area_m2: area, choices, label };
 }

@@ -41,7 +41,7 @@ import {
   listListings, getListing, decideListing,
   listCancellations, getCancellation, approveCancellation, declineCancellation,
   listSupportTickets, getSupportTicket, replySupportTicket, setSupportStatus,
-  getPlatformSettings, updatePlatformSettings, getPaymentStatus, getMe, updateMe, changeMyPassword, getOpsCounts,
+  getPlatformSettings, updatePlatformSettings, getPaymentStatus, repriceListingsNow, getMe, updateMe, changeMyPassword, getOpsCounts,
 } from '../controllers/ops.controller';
 import {
   listModels, getModelProduct, generateModel, uploadModel,
@@ -50,6 +50,7 @@ import {
 import multer from 'multer';
 import { acceptPhotos } from '../services/supportAttachments.service';
 import { validate } from '../middleware/validate';
+import { reviewVendorDocument } from '../controllers/vendorSettings.controller';
 import {
   updateVendorStatusSchema,
   updateUserRoleSchema,
@@ -71,6 +72,7 @@ router.get('/terms-acceptances', requireAdmin, adminListTermsAcceptances);
 router.get('/vendors/queue', requireAdmin, getVendorQueue);
 router.get('/vendors', requireAdmin, listVendors);
 router.get('/vendors/:id/documents/:kind', requireAdmin, getVendorDocumentUrl);
+router.post('/vendors/:id/documents/review', requireAdmin, reviewVendorDocument);
 router.get('/vendors/directory', requireAdmin, getVendorDirectory);
 router.get('/vendors/:id/payout-account', requireAdmin, getVendorPayoutAccount);
 router.post('/vendors/:id/payout-account/verify', requireAdmin, verifyVendorPayoutAccount);
@@ -145,6 +147,7 @@ router.post('/support/:id/status',  requireAdmin, setSupportStatus);
 router.get('/settings',          requireAdmin, getPlatformSettings);
 router.put('/settings',          requireAdmin, updatePlatformSettings);
 router.get('/settings/payments', requireAdmin, getPaymentStatus);
+router.post('/settings/fx/reprice', requireAdmin, repriceListingsNow);
 router.get('/me',                requireAdmin, getMe);
 router.put('/me',                requireAdmin, updateMe);
 router.put('/me/password',       requireAdmin, changeMyPassword);

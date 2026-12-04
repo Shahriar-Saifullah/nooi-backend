@@ -121,6 +121,12 @@ export async function calculateCheckout(
       throw new CheckoutError(`Product variant "${variant.sku || item.variant_id}" is no longer active`, 422);
     }
 
+    // A factory's minimum order quantity.
+    const moq = Math.max(1, Number(variant.products?.min_order_qty) || 1);
+    if (item.quantity < moq) {
+      throw new CheckoutError(`"${variant.products?.title || 'A product'}" has a minimum order of ${moq}. Change the quantity in your cart.`, 422);
+    }
+
     if (variant.stock_quantity < item.quantity) {
       throw new CheckoutError(
         `Insufficient stock for "${variant.products?.title || variant.sku}". Available: ${variant.stock_quantity}, requested: ${item.quantity}`,

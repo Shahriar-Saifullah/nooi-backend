@@ -11,7 +11,8 @@ import { supabase, supabaseAuth } from '../services/supabase';
 import { AuthRequest } from '../types';
 import { money, activeProvider } from '../services/payments';
 import { cancelWholeOrder, cancelShipment, shipmentRefundAmount } from '../services/cancellation.service';
-import { getSettings, validateSettingsPatch, clearSettingsCache } from '../services/settings.service';
+import { getSettings, validateSettingsPatch, clearSettingsCache, fxOf } from '../services/settings.service';
+import { repriceForeignListings, type RepriceResult } from '../services/fxReprice';
 import { autoQueueOnApprove } from '../services/model3d';
 import { storeTicketPhotos, removeTicketPhotos, withSignedPhotos, AttachmentError, type Attachment } from '../services/supportAttachments.service';
 import { notify as notifyUser, notifyOrderVendors, links, type NotificationType } from '../services/notifications.service';
@@ -27,8 +28,8 @@ async function audit(req: AuthRequest, action: string, entityType: string, entit
 
 /** Through the notifications service, so people's switches are respected
  *  (unless `essential`). */
-async function notify(userId: string | null | undefined, title: string, message: string, type: string, link?: string, essential = false) {
-  await notifyUser(userId, { title, message, type: type as NotificationType, link: link ?? null, essential });
+async function notify(userId: string | null | undefined, title: string, message: string, type: string, link?: string, essential = false, zh?: { title: string; message: string }) {
+  await notifyUser(userId, { title, message, type: type as NotificationType, link: link ?? null, essential, zh });
 }
 
 const isSuper = (req: AuthRequest) => req.userProfile?.role === 'super_admin';
@@ -129,6 +130,9 @@ export async function decideListing(req: AuthRequest, res: Response) {
       'listing',
       '/sell/products',
       true,
+      rule.to === 'approved' ? { title: `"${title}" 已上架`, message: '您的商品已在 Nooi 商城开售。' }
+        : rule.to === 'rejected' ? { title: `"${title}" 需要修改`, message: note || '请查看审核意见后重新提交。' }
+          : { title: `"${title}" 已下架`, message: note || '详情请联系 Nooi 客服。' },
     );
     // Approved listings without a 3D model go into the 3D queue (/admin/models).
     if (action === 'approve') await autoQueueOnApprove(id, (updated as any).specs_json, req.user?.id);
@@ -409,11 +413,39 @@ export async function updatePlatformSettings(req: AuthRequest, res: Response) {
   clearSettingsCache();
   const same = (a: unknown, b: unknown) => JSON.stringify(a ?? '') === JSON.stringify(b ?? '');
   const changed = Object.keys(v.patch).filter(k => !same((before as any)[k], (v.patch as any)[k]));
+  // New exchange rates: re-price every RMB / USD listing so vendors keep their
+  // own-currency price (orders already placed keep their locked rate).
+  let repriced: RepriceResult | null = null;
+  if (changed.includes('fx_rates') || changed.includes('fx_buffer_percent')) {
+    await supabase.from('platform_settings').update({ fx_updated_at: new Date().toISOString() }).eq('id', 1);
+    clearSettingsCache();
+    try { repriced = await repriceForeignListings(fxOf({ fx_rates: v.patch.fx_rates!, fx_buffer_percent: v.patch.fx_buffer_percent! })); }
+    catch (e) { console.error('[fx] reprice failed:', (e as Error).message); repriced = { listings: 0, variants: 0, failed: -1 }; }
+  }
   if (changed.length) {
     await audit(req, 'settings.updated', 'platform', 'settings', `Changed ${changed.join(', ').replace(/_/g, ' ')}`,
       { before: Object.fromEntries(changed.map(k => [k, (before as any)[k]])), after: Object.fromEntries(changed.map(k => [k, (v.patch as any)[k]])) });
   }
-  return res.json({ success: true, data: { settings: await getSettings(true) }, message: 'Settings saved' });
+  return res.json({
+    success: true,
+    data: { settings: await getSettings(true), repriced },
+    message: repriced
+      ? repriced.failed < 0 ? 'Rates saved, but listings could not be re-priced. Use "Re-price now" to retry.'
+        : `Rates saved. ${repriced.listings} RMB/USD listing${repriced.listings === 1 ? '' : 's'} re-priced${repriced.failed ? ` (${repriced.failed} failed — use "Re-price now" to retry)` : ''}.`
+      : 'Settings saved',
+  });
+}
+
+/** POST /admin/settings/fx/reprice — super admin; re-applies the current rates (safe to repeat). */
+export async function repriceListingsNow(req: AuthRequest, res: Response) {
+  if (!isSuper(req)) return res.status(403).json({ success: false, error: 'Only a super administrator can re-price listings.' });
+  try {
+    const repriced = await repriceForeignListings(fxOf(await getSettings(true)));
+    await audit(req, 'settings.fx_repriced', 'platform', 'settings', `Re-priced ${repriced.listings} RMB/USD listings`, repriced);
+    return res.json({ success: true, data: { repriced }, message: `${repriced.listings} listing${repriced.listings === 1 ? '' : 's'} re-priced${repriced.failed ? `, ${repriced.failed} failed` : ''}.` });
+  } catch (e) {
+    return res.status(500).json({ success: false, error: (e as Error).message });
+  }
 }
 
 /**

@@ -53,14 +53,14 @@ describe('configure: per-metre and options', () => {
   });
 
   it('pricing ranges default around the listed width', () => {
-    expect(cleanPricing({ price_unit: 'metre' }, 200)).toEqual({ price_unit: 'metre', min_width_cm: 100, max_width_cm: 500 });
-    expect(cleanPricing({ price_unit: 'metre', min_width_cm: 300, max_width_cm: 150 }, 200)).toEqual({ price_unit: 'metre', min_width_cm: 150, max_width_cm: 300 });
-    expect(cleanPricing({ price_unit: 'unit', min_width_cm: 1 }, 200)).toEqual({ price_unit: 'unit', min_width_cm: null, max_width_cm: null });
+    expect(cleanPricing({ price_unit: 'metre' }, 200)).toMatchObject({ price_unit: 'metre', min_width_cm: 100, max_width_cm: 500 });
+    expect(cleanPricing({ price_unit: 'metre', min_width_cm: 300, max_width_cm: 150 }, 200)).toMatchObject({ price_unit: 'metre', min_width_cm: 150, max_width_cm: 300 });
+    expect(cleanPricing({ price_unit: 'unit', min_width_cm: 1 }, 200)).toMatchObject({ price_unit: 'unit', min_width_cm: null, max_width_cm: null });
   });
 
   it('reads a product row', () => {
     expect(listingForPricing({ price_unit: 'metre', min_width_cm: 1, options: null }, { dimensions_cm: { width: 210 } }))
-      .toEqual({ price_unit: 'metre', min_width_cm: 1, max_width_cm: null, options: [], width_cm: 210 });
+      .toMatchObject({ price_unit: 'metre', min_width_cm: 1, max_width_cm: null, options: [], width_cm: 210 });
   });
 });
 
@@ -89,5 +89,31 @@ describe('kitchen price list', () => {
     const v = validateSettingsPatch({ kitchen_prices: { upper_per_m: 1400 } });
     expect('patch' in v && v.patch.kitchen_prices?.upper_per_m).toBe(1400);
     expect(validateSettingsPatch({ kitchen_prices: 'cheap' })).toEqual({ error: 'Kitchen prices must be an object.' });
+  });
+});
+
+describe('configure: per m² and per set (factories, Dec 2026)', () => {
+  const { priceLine, cleanPricing, configKey, normalizeConfig } = require('../services/configure');
+  it('prices a window by width × height, with a minimum area', () => {
+    const listing = cleanPricing({ price_unit: 'sqm', sqm_mode: 'dimensions', min_width_cm: 40, max_width_cm: 300, min_height_cm: 40, max_height_cm: 250, min_area_m2: 0.5 }, null);
+    const big = priceLine({ ...listing, options: [] }, 400, { width_cm: 150, height_cm: 120 });
+    expect(big).toMatchObject({ ok: true, unit_price: 720, area_m2: 1.8, label: '150 × 120 cm (1.8 m²)' });
+    const small = priceLine({ ...listing, options: [] }, 400, { width_cm: 50, height_cm: 50 });
+    expect(small).toMatchObject({ ok: true, unit_price: 200, area_m2: 0.5 });       // charged the minimum
+    expect(priceLine({ ...listing, options: [] }, 400, { width_cm: 350, height_cm: 100 })).toMatchObject({ ok: false, error: 'WIDTH_OUT_OF_RANGE' });
+    expect(priceLine({ ...listing, options: [] }, 400, { width_cm: 100, height_cm: 260 })).toMatchObject({ ok: false, error: 'HEIGHT_OUT_OF_RANGE' });
+  });
+  it('prices tiles by area', () => {
+    const listing = cleanPricing({ price_unit: 'sqm', sqm_mode: 'area' }, null);
+    expect(priceLine({ ...listing, options: [] }, 85, { area_m2: 32.5 })).toMatchObject({ ok: true, unit_price: 2762.5, label: '32.5 m²' });
+  });
+  it('a set is priced like a piece and says what is in it', () => {
+    const listing = cleanPricing({ price_unit: 'set', set_contents: 'Door leaf, frame, 3 hinges, handle' }, null);
+    expect(listing).toMatchObject({ price_unit: 'set', set_contents: 'Door leaf, frame, 3 hinges, handle' });
+    expect(priceLine({ ...listing, options: [] }, 1200, {})).toMatchObject({ ok: true, unit_price: 1200 });
+  });
+  it('sizes are part of the cart line key', () => {
+    expect(configKey(normalizeConfig({ width_cm: 150.4, height_cm: 120, options: {} }))).toBe('w150|h120');
+    expect(configKey(normalizeConfig({ area_m2: 32.456 }))).toBe('a32.46');
   });
 });

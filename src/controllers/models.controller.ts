@@ -25,10 +25,10 @@ async function audit(req: AuthRequest, action: string, entityId: string, summary
   });
 }
 
-async function notifyVendor(productId: string, title: string, message: string) {
+async function notifyVendor(productId: string, title: string, message: string, zh?: { title: string; message: string }) {
   const { data } = await supabase.from('products').select('retailers ( vendor_id )').eq('id', productId).maybeSingle();
   const vendorId = (data as any)?.retailers?.vendor_id;
-  await notify(vendorId, { title, message, type: 'listing', link: links.vendorProducts });
+  await notify(vendorId, { title, message, type: 'listing', link: links.vendorProducts, zh });
 }
 
 const PRODUCT_COLS = `id, title, listing_status, specs_json, created_at,
@@ -158,7 +158,7 @@ export async function uploadModel(req: AuthRequest, res: Response) {
     await supabase.from('product_model_jobs').update({ glb_url: stored.url, glb_path: stored.path, glb_bytes: stored.bytes }).eq('id', job.id);
     await publishModel(id, stored.url, 'admin_upload', job.id);
     await audit(req, 'model.upload', id, `Uploaded a 3D model for "${p.title}"`, { job_id: job.id, bytes: stored.bytes });
-    await notifyVendor(id, `3D model added to "${p.title}"`, 'Shoppers can now view it in 3D and place it in their rooms.');
+    await notifyVendor(id, `3D model added to "${p.title}"`, 'Shoppers can now view it in 3D and place it in their rooms.', { title: `"${p.title}" 已添加 3D 模型`, message: '买家现在可以查看 3D 效果，并把它放进自己的房间。' });
     return res.json({ success: true, data: { model_url: stored.url } });
   } catch (e: any) {
     return res.status(400).json({ success: false, error: e?.message || 'Upload failed' });
@@ -181,7 +181,7 @@ export async function approveModelJob(req: AuthRequest, res: Response) {
       status: 'approved', reviewed_by: req.user?.id, reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
     }).eq('id', job.id);
     await audit(req, 'model.approve', job.product_id, `Approved the 3D model for "${job.products?.title}"`, { job_id: job.id });
-    await notifyVendor(job.product_id, `3D model added to "${job.products?.title}"`, 'Shoppers can now view it in 3D and place it in their rooms.');
+    await notifyVendor(job.product_id, `3D model added to "${job.products?.title}"`, 'Shoppers can now view it in 3D and place it in their rooms.', { title: `"${job.products?.title}" 已添加 3D 模型`, message: '买家现在可以查看 3D 效果，并把它放进自己的房间。' });
     return res.json({ success: true });
   } catch (e: any) {
     return res.status(500).json({ success: false, error: e?.message || 'Could not publish' });

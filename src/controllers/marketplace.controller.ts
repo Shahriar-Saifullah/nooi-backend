@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { supabase } from '../services/supabase';
+import { pricingOf, priceUnitOf } from '../services/configure';
 import { notify, vendorIdForRetailer, links } from '../services/notifications.service';
 
 const DEFAULT_LEAD_TIME_DAYS = 14;
@@ -44,9 +45,13 @@ function shapeForGrid(row: any) {
     origin_country: row.origin_country ?? null,
     ships_to: row.ships_to?.length ? row.ships_to : ['SA'],
     /** 'metre': base_price and variant prices are per metre of width */
-    price_unit: row.price_unit === 'metre' ? 'metre' : 'unit',
-    min_width_cm: row.min_width_cm ?? null,
-    max_width_cm: row.max_width_cm ?? null,
+    ...pricingOf(row),
+    /** a factory's minimum order quantity, packaging and customs code */
+    min_order_qty: Math.max(1, Number(row.min_order_qty) || 1),
+    packaging: row.packaging && typeof row.packaging === 'object' ? row.packaging : {},
+    hs_code: row.hs_code ?? null,
+    /** the vendor's own currency; every price here is SAR */
+    vendor_currency: row.currency ?? 'SAR',
     /** made-to-measure guidance the factory confirms (never enforced) */
     size_ranges: row.size_ranges && typeof row.size_ranges === 'object' ? row.size_ranges : {},
     size_note: row.size_note ?? null,
@@ -203,7 +208,7 @@ export const getProducts = async (req: Request, res: Response) => {
         `id, retailer_id, canvas_model_id, type_id, title, description,
          category, tags, base_price, affiliate_url, specs_json, lead_time_days,
          categories, certificates, patents, origin, origin_country, ships_to,
-         price_unit, min_width_cm, max_width_cm, options, size_ranges, size_note,
+         price_unit, min_width_cm, max_width_cm, min_height_cm, max_height_cm, sqm_mode, min_area_m2, set_contents, min_order_qty, packaging, hs_code, currency, options, size_ranges, size_note,
          created_at,
          furniture_types!inner(id, name, shop_group, group_sort),
          retailers(id, name, logo_url, shipping_policy_json),
@@ -303,7 +308,7 @@ export const getProductById = async (req: Request, res: Response) => {
         `id, retailer_id, canvas_model_id, type_id, title, description,
          category, tags, base_price, affiliate_url, specs_json, lead_time_days,
          categories, certificates, patents, origin, origin_country, ships_to,
-         price_unit, min_width_cm, max_width_cm, options,
+         price_unit, min_width_cm, max_width_cm, min_height_cm, max_height_cm, sqm_mode, min_area_m2, set_contents, min_order_qty, packaging, hs_code, currency, options,
          created_at,
          furniture_types(id, name, shop_group, group_sort),
          retailers(id, name, logo_url, shipping_policy_json),
@@ -372,6 +377,7 @@ export const addProductReview = async (req: Request, res: Response) => {
       title: `New ${Number(rating)}★ review on ${product?.title ?? 'your product'}`,
       message: comment ? String(comment).slice(0, 300) : 'A shopper left a rating without a comment.',
       type: 'review', link: links.vendorProducts,
+      zh: { title: `${product?.title ?? '您的商品'} 收到 ${Number(rating)}★ 新评价`, message: comment ? String(comment).slice(0, 300) : '买家只打了分，没有留言。' },
     });
 
     return res.json({ success: true, review: data });
@@ -394,7 +400,7 @@ export const getCanvasProductLink = async (req: Request, res: Response) => {
         `id, retailer_id, canvas_model_id, type_id, title, description,
          category, tags, base_price, affiliate_url, specs_json, lead_time_days,
          categories, certificates, patents, origin, origin_country, ships_to,
-         price_unit, min_width_cm, max_width_cm, options,
+         price_unit, min_width_cm, max_width_cm, min_height_cm, max_height_cm, sqm_mode, min_area_m2, set_contents, min_order_qty, packaging, hs_code, currency, options,
          created_at,
          furniture_types(id, name, shop_group, group_sort),
          retailers(id, name, logo_url, shipping_policy_json),
@@ -448,7 +454,7 @@ export const getCanvasItems = async (req: Request, res: Response) => {
 
     let q = supabase.from('products')
       .select(`id, title, category, type_id, tags, base_price, listing_status, specs_json, created_at,
-               price_unit, min_width_cm, max_width_cm, options,
+               price_unit, min_width_cm, max_width_cm, min_height_cm, max_height_cm, sqm_mode, min_area_m2, set_contents, min_order_qty, packaging, hs_code, currency, options,
                retailers ( name ), product_variants ( id, price, images, dimensions_cm, is_active, stock_quantity )`)
       .not('specs_json->>model_url', 'is', null);
     if (ids.length) {
@@ -489,7 +495,7 @@ export const getCanvasItems = async (req: Request, res: Response) => {
         variant_price: buy ? Number(buy.price) : null,
         // per-metre listings: price is per metre of width; the canvas prices
         // a stretched piece from these
-        price_unit: p.price_unit === 'metre' ? 'metre' : 'unit',
+        price_unit: priceUnitOf(p.price_unit),
         min_width_cm: p.min_width_cm ?? null,
         max_width_cm: p.max_width_cm ?? null,
         options: Array.isArray(p.options) ? p.options : [],

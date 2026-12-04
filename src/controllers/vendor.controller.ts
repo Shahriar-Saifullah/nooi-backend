@@ -6,6 +6,8 @@ import { fromMinor, maskIban, normaliseSaudiIban, saudiMobileLocal, summarise } 
 import { payoutHoldDays } from '../services/payments';
 import { notify, notifyAdmins, links } from '../services/notifications.service';
 import { UpdateVendorProfileInput } from '../schemas/auth.schema';
+import { cleanInternationalAccount, countryCode, isSaudi, maskAccount } from '../services/vendorCountry';
+import { isoDay, statementCsv, statementRows } from '../services/vendorStatement';
 
 export async function getVendorProfile(req: AuthRequest, res: Response) {
   try {
@@ -203,7 +205,7 @@ export async function getVendorOrders(req: AuthRequest, res: Response) {
       .select(`
         id, order_id, retailer_id, carrier_code, tracking_number, tracking_url,
         shipment_status, estimated_delivery, dispatched_at, delivered_at,
-        exception_code, exception_note, created_at,
+        exception_code, exception_note, created_at, ready_date, handover,
         orders ( id, order_number, created_at, shipping_address, status )
       `)
       .in('retailer_id', retailerIds);
@@ -233,6 +235,7 @@ export async function getVendorOrders(req: AuthRequest, res: Response) {
           .from('order_items')
           .select(`
             id, order_id, retailer_id, quantity, unit_price, total_price, item_status,
+            config_label, vendor_currency, vendor_unit_price, vendor_total,
             product_variants ( sku, color, images, products ( title ) )
           `)
           .in('order_id', orderIds)
@@ -260,6 +263,8 @@ export async function getVendorOrders(req: AuthRequest, res: Response) {
         estimated_delivery: s.estimated_delivery,
         dispatched_at: s.dispatched_at,
         delivered_at: s.delivered_at,
+        ready_date: s.ready_date ?? null,
+        handover: s.handover ?? null,
         exception_code: s.exception_code,
         exception_note: s.exception_note,
         // Only what is needed to post a parcel. Deliberately not the order
@@ -280,6 +285,11 @@ export async function getVendorOrders(req: AuthRequest, res: Response) {
           image: i.product_variants?.images?.[0] ?? null,
           quantity: i.quantity,
           item_status: i.item_status,
+          config_label: i.config_label ?? null,
+          unit_price: Number(i.unit_price ?? 0),
+          // what the vendor is owed in its own currency, locked at order time
+          vendor_currency: i.vendor_currency ?? 'SAR',
+          vendor_unit_price: i.vendor_unit_price == null ? null : Number(i.vendor_unit_price),
         })),
         item_count: mine.reduce((n: number, i: any) => n + (i.quantity ?? 0), 0),
         // What this shipment is worth to THEM, not the order total.
@@ -641,10 +651,7 @@ export async function getVendorPayments(req: AuthRequest, res: Response) {
           commission: fromMinor(sum.commission_minor),
         },
         commission_rates: rates || [],
-        account: acct ? {
-          account_holder: acct.account_holder, iban_masked: maskIban(acct.iban), bank_name: acct.bank_name,
-          city: acct.city, mobile: acct.mobile, verified: Boolean(acct.verified_at),
-        } : null,
+        account: publicAccount(acct),
         lines,
         payouts: (payouts || []).map((p: any) => ({
           ...p, amount: fromMinor(Number(p.amount_minor)),
@@ -658,15 +665,50 @@ export async function getVendorPayments(req: AuthRequest, res: Response) {
   }
 }
 
+/**
+ * router.get('/statement', requireVendor, getVendorStatement)
+ * ?from=YYYY-MM-DD&to=YYYY-MM-DD (default: this month) — a CSV download with
+ * commission and net per line, in SAR and the vendor's own currency.
+ */
+export async function getVendorStatement(req: AuthRequest, res: Response) {
+  try {
+    const vendorId = req.user!.id;
+    const now = new Date();
+    const from = isoDay(req.query.from) ?? `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-01`;
+    const to = isoDay(req.query.to) ?? now.toISOString().slice(0, 10);
+    if (from > to) return res.status(400).json({ success: false, error: 'The start date is after the end date.' });
+    const end = new Date(`${to}T00:00:00Z`); end.setUTCDate(end.getUTCDate() + 1);
+    const [{ data: rows, error }, { data: store }] = await Promise.all([
+      supabase.from('vendor_earnings')
+        .select('created_at, kind, status, gross_minor, commission_rate, commission_minor, net_minor, paid_at, orders ( order_number ), order_items ( quantity, config_label, vendor_currency, fx_factor, product_variants ( products ( title ) ) )')
+        .eq('vendor_id', vendorId)
+        .gte('created_at', `${from}T00:00:00Z`).lt('created_at', end.toISOString())
+        .order('created_at', { ascending: true })
+        .limit(5000),
+      supabase.from('retailers').select('name').eq('vendor_id', vendorId).limit(1).maybeSingle(),
+    ]);
+    if (error) return res.status(400).json({ success: false, error: error.message });
+    const csv = statementCsv(statementRows((rows || []) as any), { vendor: store?.name ?? 'Vendor', from, to });
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="nooi-statement-${from}-to-${to}.csv"`);
+    return res.send(csv);
+  } catch (err) {
+    console.error('getVendorStatement error:', err);
+    return res.status(500).json({ success: false, error: 'Internal server error' });
+  }
+}
+
 /** router.get('/payout-account', requireVendor, getVendorPayoutAccount) */
 export async function getVendorPayoutAccount(req: AuthRequest, res: Response) {
   const { data } = await supabase.from('vendor_payout_accounts').select('*').eq('vendor_id', req.user!.id).maybeSingle();
+  const { data: vp } = await supabase.from('vendor_profiles').select('country').eq('id', req.user!.id).maybeSingle();
   return res.json({
     success: true,
-    data: { account: data ? {
-      account_holder: data.account_holder, iban_masked: maskIban(data.iban), bank_name: data.bank_name,
-      mobile: data.mobile, city: data.city, verified: Boolean(data.verified_at), updated_at: data.updated_at,
-    } : null },
+    data: {
+      // which form to show: a Saudi IBAN, or international transfer details
+      form: isSaudi(countryCode(vp?.country)) ? 'sa_iban' : 'international',
+      account: publicAccount(data),
+    },
   });
 }
 
@@ -682,6 +724,8 @@ export async function saveVendorPayoutAccount(req: AuthRequest, res: Response) {
   try {
     const vendorId = req.user!.id;
     const b = req.body || {};
+    const { data: vp0 } = await supabase.from('vendor_profiles').select('country, store_name, business_name').eq('id', vendorId).maybeSingle();
+    if (!isSaudi(countryCode(vp0?.country))) return saveInternationalAccount(req, res, vp0);
     const iban = normaliseSaudiIban(b.iban);
     const holder = String(b.account_holder || '').trim().slice(0, 140);
     // Saudi bank transfers (Moyasar → SARIE) need a Saudi mobile; a foreign
@@ -699,7 +743,8 @@ export async function saveVendorPayoutAccount(req: AuthRequest, res: Response) {
     const sameAccount = Boolean(prev && prev.iban === iban && prev.account_holder === holder);
     const now = new Date().toISOString();
     const row = {
-      vendor_id: vendorId, account_holder: holder, iban, bank_name: bank, mobile, city, country: 'SA',
+      vendor_id: vendorId, kind: 'sa_iban', account_holder: holder, iban, bank_name: bank, mobile, city, country: 'SA',
+      account_number: null, swift_bic: null, bank_address: null, bank_country: 'SA',
       verified_at: sameAccount ? prev!.verified_at : null,
       verified_by: sameAccount ? prev!.verified_by : null,
       updated_at: now,
@@ -718,7 +763,7 @@ export async function saveVendorPayoutAccount(req: AuthRequest, res: Response) {
 
     return res.json({
       success: true,
-      data: { account: { account_holder: holder, iban_masked: maskIban(iban), bank_name: bank, mobile, city, verified: Boolean(row.verified_at) } },
+      data: { account: publicAccount(row) },
       message: row.verified_at ? 'Saved' : 'Saved. Nooi will verify this account before your next payout.',
     });
   } catch (err) {
@@ -769,3 +814,52 @@ export async function notifyCustomerOfShipment(
     console.warn('[notify] shipment notification failed:', e?.message || e);
   }
 }
+
+/** What the vendor sees of their payout account (never the full number). */
+function publicAccount(data: any) {
+  if (!data) return null;
+  const intl = data.kind === 'international';
+  return {
+    kind: intl ? 'international' : 'sa_iban',
+    account_holder: data.account_holder,
+    iban_masked: intl ? null : maskIban(data.iban),
+    account_masked: intl ? maskAccount(data.account_number) : null,
+    swift_bic: intl ? data.swift_bic : null,
+    bank_name: data.bank_name, bank_address: intl ? data.bank_address : null, bank_country: data.bank_country ?? null,
+    mobile: data.mobile, city: data.city, verified: Boolean(data.verified_at), updated_at: data.updated_at,
+  };
+}
+
+/**
+ * Vendors outside Saudi Arabia: international bank transfer details. Nooi's
+ * finance team pays these by bank transfer (Moyasar only pays Saudi IBANs).
+ * As with IBANs, a new or changed account is checked by a person first.
+ */
+async function saveInternationalAccount(req: AuthRequest, res: Response, vp: any) {
+  const vendorId = req.user!.id;
+  const { row, error } = cleanInternationalAccount(req.body);
+  if (!row) return res.status(400).json({ success: false, error });
+  const { data: prev } = await supabase.from('vendor_payout_accounts').select('*').eq('vendor_id', vendorId).maybeSingle();
+  const same = Boolean(prev && prev.kind === 'international' && prev.account_number === row.account_number && prev.swift_bic === row.swift_bic && prev.account_holder === row.account_holder);
+  const now = new Date().toISOString();
+  const full = {
+    vendor_id: vendorId, kind: 'international', iban: null, country: row.bank_country, ...row,
+    verified_at: same ? prev!.verified_at : null, verified_by: same ? prev!.verified_by : null, updated_at: now,
+  };
+  const { error: upErr } = await supabase.from('vendor_payout_accounts').upsert(full, { onConflict: 'vendor_id' });
+  if (upErr) return res.status(400).json({ success: false, error: upErr.message });
+  await supabase.from('vendor_profiles').update({ payout_connected: Boolean(full.verified_at) }).eq('id', vendorId);
+  if (!full.verified_at) {
+    await notifyAdmins({
+      title: 'Bank account to verify',
+      message: `${vp?.store_name || vp?.business_name || 'A vendor'} added an international payout account (${row.bank_name}, ${maskAccount(row.account_number)}, SWIFT ${row.swift_bic}). Check it against their documents.`,
+      type: 'admin', link: links.admin('payouts'),
+    });
+  }
+  return res.json({
+    success: true,
+    data: { account: publicAccount(full) },
+    message: full.verified_at ? 'Saved' : 'Saved. Nooi will verify this account before your first payout.',
+  });
+}
+
