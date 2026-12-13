@@ -95,3 +95,18 @@ export async function optimizeGlb(input: Buffer, opts: { rotateDeg?: number; com
     return { buffer: input, optimized: false, before, after: before };
   }
 }
+
+/** The model's bounding box in metres (glTF units), or null if it can't be read. */
+export async function modelBoundsM(input: Buffer): Promise<{ w: number; d: number; h: number } | null> {
+  try {
+    const { io, core } = await getLibs();
+    const doc = await io.readBinary(new Uint8Array(input));
+    const scene = doc.getRoot().getDefaultScene() ?? doc.getRoot().listScenes()[0];
+    if (!scene) return null;
+    const { min, max } = core.getBounds(scene);
+    const w = max[0] - min[0], h = max[1] - min[1], d = max[2] - min[2];
+    return [w, h, d].every(v => Number.isFinite(v) && v > 0) ? { w, d, h } : null;
+  } catch {
+    return null;
+  }
+}

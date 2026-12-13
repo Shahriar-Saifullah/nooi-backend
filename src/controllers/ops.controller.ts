@@ -11,8 +11,9 @@ import { supabase, supabaseAuth } from '../services/supabase';
 import { AuthRequest } from '../types';
 import { money, activeProvider } from '../services/payments';
 import { cancelWholeOrder, cancelShipment, shipmentRefundAmount } from '../services/cancellation.service';
-import { getSettings, validateSettingsPatch, clearSettingsCache, fxOf } from '../services/settings.service';
+import { getSettings, validateSettingsPatch, clearSettingsCache, fxOf, legalDetailsMissing } from '../services/settings.service';
 import { repriceForeignListings, type RepriceResult } from '../services/fxReprice';
+import { implausibleSize, listingCm } from '../services/model3d/sizeCheck';
 import { autoQueueOnApprove } from '../services/model3d';
 import { storeTicketPhotos, removeTicketPhotos, withSignedPhotos, AttachmentError, type Attachment } from '../services/supportAttachments.service';
 import { notify as notifyUser, notifyOrderVendors, links, type NotificationType } from '../services/notifications.service';
@@ -34,6 +35,16 @@ async function notify(userId: string | null | undefined, title: string, message:
 
 const isSuper = (req: AuthRequest) => req.userProfile?.role === 'super_admin';
 
+/** Why this listing's size looks wrong, for the admin review (bug #2): implausible, or the 3D model disagrees. */
+function withSizeFlag(row: any) {
+  const cm = listingCm(row?.product_variants?.[0]);
+  const check = row?.specs_json?.size_check;
+  const size_flag = implausibleSize(cm)
+    ? `Size ${cm!.w} × ${cm!.d} × ${cm!.h} cm looks wrong (a side over 6 m or under 1 cm — mm typed as cm?).`
+    : check && check.ok === false ? String(check.message || 'The 3D model and the listing size differ.') : null;
+  return { ...row, size_flag };
+}
+
 // ════════════════════════════════════════════════════════════════════════════
 // Listings
 // ════════════════════════════════════════════════════════════════════════════
@@ -47,7 +58,7 @@ export async function listListings(req: AuthRequest, res: Response) {
     const search = clean(req.query.search, 80);
     let q = supabase.from('products')
       .select(`id, title, category, type_id, base_price, listing_status, review_note, submitted_at, reviewed_at, created_at,
-               specs_json, retailers ( id, name, vendor_id ), product_variants ( id, sku, images, stock_quantity, price )`)
+               specs_json, retailers ( id, name, vendor_id ), product_variants ( id, sku, images, stock_quantity, price, dimensions_cm )`)
       .order(tab === 'pending' ? 'submitted_at' : 'created_at', { ascending: tab === 'pending' })
       .limit(100);
     if ((LISTING_TABS as readonly string[]).includes(tab)) q = q.eq('listing_status', tab);
@@ -60,7 +71,7 @@ export async function listListings(req: AuthRequest, res: Response) {
       const { count } = await supabase.from('products').select('id', { count: 'exact', head: true }).eq('listing_status', t);
       counts[t] = count || 0;
     }));
-    return res.json({ success: true, data: { listings: data || [], counts } });
+    return res.json({ success: true, data: { listings: (data || []).map(withSizeFlag), counts } });
   } catch (err) {
     console.error('listListings error:', err);
     return res.status(500).json({ success: false, error: 'Internal server error' });
@@ -74,7 +85,7 @@ export async function getListing(req: AuthRequest, res: Response) {
     .eq('id', req.params.id as string).maybeSingle();
   if (error) return res.status(400).json({ success: false, error: error.message });
   if (!data) return res.status(404).json({ success: false, error: 'Listing not found' });
-  return res.json({ success: true, data: { listing: data } });
+  return res.json({ success: true, data: { listing: withSizeFlag(data) } });
 }
 
 /**
@@ -473,6 +484,8 @@ export async function getPaymentStatus(_req: AuthRequest, res: Response) {
   if (!process.env.MOYASAR_PAYOUT_SOURCE_ID) warnings.push('MOYASAR_PAYOUT_SOURCE_ID is not set — payouts cannot be sent.');
   if (mode === 'live' && purpose !== 'payment_to_merchant') warnings.push(`Live mode with payout purpose "${purpose}" — that is a test value; use payment_to_merchant.`);
   if ((failedHooks || 0) > 0) warnings.push(`${failedHooks} webhook deliveries failed in the last 7 days.`);
+  const legal = legalDetailsMissing(await getSettings());
+  if (legal.length) warnings.push(`Receipts are missing: ${legal.join(', ')}. ${mode === 'live' ? 'Live checkout is blocked until they are set' : 'Live checkout will stay closed until they are set'} (Settings → Platform contact info).`);
   return res.json({
     success: true,
     data: {
