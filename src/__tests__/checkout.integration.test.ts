@@ -160,7 +160,7 @@ describe('NOOI Phase 03 Stripe Checkout & Transaction Layer Verification Suite',
               retailers: {
                 id: 'ret-1',
                 name: 'Modus Living',
-                shipping_policy_json: { flat_rate: 50.0, free_above: 600.0, currency: 'USD' },
+                shipping_policy_json: { flat_rate: 50.0, free_above: 600.0, currency: 'SAR' },
               },
             },
           },
@@ -902,7 +902,7 @@ describe('NOOI Phase 03 Stripe Checkout & Transaction Layer Verification Suite',
 
       // Verify a fresh PaymentIntent was created
       expect(stripe.paymentIntents.create).toHaveBeenCalledWith(
-        expect.objectContaining({ amount: 23000, currency: 'usd' }),   // 200 + 15% VAT
+        expect.objectContaining({ amount: 23000, currency: 'sar' }),   // 200 + 15% VAT
         expect.any(Object)
       );
 

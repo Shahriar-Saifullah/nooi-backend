@@ -65,8 +65,9 @@ function shapeForGrid(row: any) {
     lead_time_days: resolveLeadTime(row),
     shop_group: row.furniture_types?.shop_group ?? 'Other',
     type_name: row.furniture_types?.name ?? null,
-    /** True when a placed 3D model maps to this product. Drives the badge. */
-    is_3d: Boolean(row.canvas_model_id || row.specs_json?.model_url),
+    /** True only when the listing has its own live 3D model (not a generic
+     *  library stand-in via canvas_model_id). Drives the "3D ready" badge. */
+    is_3d: Boolean(row.specs_json?.model_url),
     in_stock: inStock,
     retailer: retailer.id ? retailer : null,
     variants,

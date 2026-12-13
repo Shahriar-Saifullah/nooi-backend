@@ -19,15 +19,26 @@ export function activeProvider(): Provider {
   return (process.env.PAYMENT_PROVIDER || '').toLowerCase() === 'moyasar' ? 'moyasar' : 'stripe';
 }
 
-/** The checkout currency. Moyasar settles SAR. */
+/**
+ * The checkout currency: SAR. Every listing price is stored in SAR, so an
+ * order must be too, whichever provider takes the payment (client brief bug
+ * #7: test orders on Stripe were saved as USD and shown with "$").
+ */
 export function checkoutCurrency(): string {
-  if (process.env.CHECKOUT_CURRENCY) return process.env.CHECKOUT_CURRENCY.toUpperCase();
-  return activeProvider() === 'moyasar' ? 'SAR' : 'USD';
+  return (process.env.CHECKOUT_CURRENCY || 'SAR').toUpperCase();
 }
 
 /** Days after delivery before a vendor's earnings can be paid out (admin Settings). */
 export async function payoutHoldDays(): Promise<number> {
-  return (await getSettings()).payout_hold_days;
+  return effectiveHoldDays(await getSettings());
+}
+
+/**
+ * Vendors are paid only once a return can no longer be claimed (client brief
+ * bug #8): the hold is never shorter than the return window.
+ */
+export function effectiveHoldDays(s: { payout_hold_days: number; return_window_days: number }): number {
+  return Math.max(Number(s.payout_hold_days) || 0, Number(s.return_window_days) || 0);
 }
 
 /** Format an amount for messages: "SAR 1,250.00". */

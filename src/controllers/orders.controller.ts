@@ -11,7 +11,7 @@ import { AuthRequest } from '../types';
 import { Provider, checkoutCurrency } from '../services/payments';
 import { moyasar, MoyasarError } from '../services/payments/moyasar';
 import { syncPayoutByProviderId } from '../services/payments/payouts.service';
-import { getSettings } from '../services/settings.service';
+import { getSettings, legalDetailsMissing } from '../services/settings.service';
 import { recordOrderEarnings } from '../services/payments/earnings.service';
 import { notify, notifyAdmins, vendorIdForRetailer, links } from '../services/notifications.service';
 import { money } from '../services/payments';
@@ -1002,6 +1002,15 @@ export const createMoyasarCheckout = async (req: Request, res: Response) => {
     if (!userId) return res.status(401).json({ success: false, error: 'Authentication required' });
     if (!process.env.MOYASAR_PUBLISHABLE_KEY || !process.env.MOYASAR_SECRET_KEY) {
       return res.status(503).json({ success: false, error: 'Payments are not configured yet.' });
+    }
+    // Live payments need a valid tax invoice: Nooi's legal name, CR and VAT
+    // number must be set in admin Settings first (client brief bug #10).
+    if (process.env.MOYASAR_SECRET_KEY.startsWith('sk_live_')) {
+      const missing = legalDetailsMissing(await getSettings());
+      if (missing.length) {
+        console.error('[checkout] live payments blocked, missing legal details:', missing.join(', '));
+        return res.status(503).json({ success: false, error: 'Checkout is not open yet. Please try again later.' });
+      }
     }
 
     const parsed = createPaymentIntentSchema.safeParse(req.body);

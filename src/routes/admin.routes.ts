@@ -2,7 +2,7 @@ import { Router } from 'express';
 import {
   listVendors,
   getVendorById,
-  updateVendorStatus,
+  updateVendorStatus, setTestVendor,
   listUsers,
   updateUserRole,
   createAdminUser,
@@ -81,6 +81,7 @@ router.get('/vendors/:id/review', requireAdmin, getVendorForReview);
 router.post('/vendors/:id/review/claim', requireAdmin, claimVendorReview);
 router.post('/vendors/:id/decision', requireAdmin, decideVendorApplication);
 router.patch('/vendors/:id/status', requireAdmin, validate(updateVendorStatusSchema), updateVendorStatus);
+router.post('/vendors/:id/test', requireAdmin, setTestVendor);
 
 // User & Role Management
 router.get('/users', requireAdmin, listUsers);

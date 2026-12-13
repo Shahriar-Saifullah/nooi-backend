@@ -134,3 +134,13 @@ export function validateSettingsPatch(body: any): { error: string } | { patch: P
   }
   return { patch };
 }
+
+/** What a ZATCA-compliant receipt needs that is still empty (client brief bug #10). */
+export function legalDetailsMissing(s: Pick<PlatformSettings, 'legal_name' | 'cr_number' | 'vat_number' | 'legal_address'>): string[] {
+  const out: string[] = [];
+  if (!s.legal_name?.trim()) out.push('legal company name');
+  if (!s.cr_number?.trim()) out.push('CR number');
+  if (!s.vat_number || !/^3\d{13}3$/.test(s.vat_number.replace(/\s/g, ''))) out.push('VAT number (15 digits, starts and ends with 3)');
+  if (!s.legal_address?.trim()) out.push('registered address');
+  return out;
+}

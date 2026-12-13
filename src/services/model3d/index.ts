@@ -12,7 +12,8 @@
 import { supabase } from '../supabase';
 import { activeModelProvider, VIEWS, type SourceImage, type View } from './providers';
 import { ProviderError } from './tripo';
-import { optimizeGlb, turnToFrontDeg } from './optimize';
+import { modelBoundsM, optimizeGlb, turnToFrontDeg } from './optimize';
+import { checkModelSize, listingCm, type SizeCheck } from './sizeCheck';
 import { notifyAdmins, links } from '../notifications.service';
 
 export { activeModelProvider, VIEWS };
@@ -95,7 +96,12 @@ export async function queueModelJob(productId: string, opts: { images?: unknown;
 export async function autoQueueOnApprove(productId: string, specs: any, adminId?: string | null) {
   try {
     if ((process.env.MODEL3D_AUTO_ON_APPROVE || 'on').toLowerCase() === 'off') return;
-    if (specs?.model_url) return; // vendor already supplied one
+    if (specs?.model_url) {
+      // the vendor uploaded its own model: check it against the listing size
+      // (real units, so the absolute ±10% check), but make nothing new
+      if (!specs.size_check) await checkStoredModel(productId, String(specs.model_url), 'admin_upload');
+      return;
+    }
     // Use the sides the vendor marked; if they don't add up (no front, say),
     // fall back to the main photo rather than not making a model at all.
     let r = await queueModelJob(productId, { images: specs?.photo_views, requestedBy: adminId ?? null });
@@ -163,17 +169,54 @@ export async function rotateStoredGlb(productId: string, key: string, url: strin
 // ─── Publishing ──────────────────────────────────────────────────────────────
 
 /** Show a GLB on the listing. specs_json.model_url is what the shop reads. */
+/** Measure a model and compare it with the listing's size (sizeCheck.ts). Never throws. */
+async function measureModel(p: any, glbUrl: string, source: 'nooi_generated' | 'admin_upload'): Promise<SizeCheck | null> {
+  const listing = listingCm(p?.product_variants?.[0]);
+  if (!listing) return null;
+  const bounds = await downloadGlb(glbUrl).then(modelBoundsM).catch(() => null);
+  return bounds ? checkModelSize(listing, bounds, source) : null;
+}
+
+async function alertSizeMismatch(productId: string, title: string | undefined, check: SizeCheck | null) {
+  if (!check || check.ok) return;
+  await notifyAdmins({
+    title: `Size mismatch: ${title ?? 'a listing'}`,
+    message: check.message ?? 'The 3D model and the listing size differ.',
+    type: 'admin', link: `/admin/listings?id=${productId}`,
+  }).catch(() => undefined);
+}
+
+/** A vendor's own uploaded model, checked when the listing is approved. */
+export async function checkStoredModel(productId: string, glbUrl: string, source: 'nooi_generated' | 'admin_upload') {
+  try {
+    const { data: p } = await supabase.from('products')
+      .select('title, specs_json, product_variants ( dimensions_cm )').eq('id', productId).maybeSingle();
+    if (!p) return;
+    const size_check = await measureModel(p, glbUrl, source);
+    if (!size_check) return;
+    await supabase.from('products').update({ specs_json: { ...((p as any).specs_json ?? {}), size_check, model_source: (p as any).specs_json?.model_source ?? 'vendor_upload' } }).eq('id', productId);
+    await alertSizeMismatch(productId, (p as any).title, size_check);
+  } catch (e) {
+    console.warn('[model3d] size check failed:', (e as Error).message);
+  }
+}
+
 export async function publishModel(productId: string, glbUrl: string, source: 'nooi_generated' | 'admin_upload', jobId: string) {
-  const { data: p } = await supabase.from('products').select('specs_json').eq('id', productId).maybeSingle();
-  const specs = { ...(p?.specs_json ?? {}), model_url: glbUrl, has_3d: true, model_source: source, model_job_id: jobId };
+  const { data: p } = await supabase.from('products')
+    .select('title, specs_json, product_variants ( dimensions_cm )').eq('id', productId).maybeSingle();
+  if (!p) throw new Error('Listing not found.');
+  // Compare the model's real size with the listing's; never blocks publishing.
+  const size_check = await measureModel(p, glbUrl, source);
+  const specs = { ...(p?.specs_json ?? {}), model_url: glbUrl, has_3d: true, model_source: source, model_job_id: jobId, size_check };
   const { error } = await supabase.from('products').update({ specs_json: specs }).eq('id', productId);
   if (error) throw new Error(error.message);
+  await alertSizeMismatch(productId, (p as any)?.title, size_check);
 }
 
 export async function unpublishModel(productId: string) {
   const { data: p } = await supabase.from('products').select('specs_json').eq('id', productId).maybeSingle();
-  const { model_url, model_source, model_job_id, ...rest } = (p?.specs_json ?? {}) as any;
-  void model_url; void model_source; void model_job_id;
+  const { model_url, model_source, model_job_id, size_check, ...rest } = (p?.specs_json ?? {}) as any;
+  void model_url; void model_source; void model_job_id; void size_check;
   const { error } = await supabase.from('products').update({ specs_json: { ...rest, has_3d: false } }).eq('id', productId);
   if (error) throw new Error(error.message);
 }
@@ -292,9 +335,35 @@ export async function providerStatus() {
   return { name: p.name, ready, balance };
 }
 
+/**
+ * Low-credit alert (client brief bug #6): when the provider balance drops
+ * under MODEL3D_LOW_CREDITS (default 100, ≈ 3 models), admins get one
+ * notification a day saying how many listings are waiting.
+ */
+let lastLowCreditAlert = 0;
+export function lowCreditMessage(balance: number, waiting: number, perModel = 30): string | null {
+  const threshold = Math.max(0, Number(process.env.MODEL3D_LOW_CREDITS ?? 100));
+  if (balance >= threshold) return null;
+  const canMake = Math.floor(balance / perModel);
+  return `${balance} credits left — enough for about ${canMake} model${canMake === 1 ? '' : 's'}. ${waiting} listing${waiting === 1 ? ' is' : 's are'} waiting for 3D (about ${waiting * perModel} credits). Top up the provider account.`;
+}
+export async function checkCredits(nowMs = Date.now()) {
+  if (nowMs - lastLowCreditAlert < 24 * 3600_000) return;
+  const st = await providerStatus();
+  if (!st.ready || !st.balance) return;
+  const { count } = await supabase.from('product_model_jobs').select('id', { count: 'exact', head: true }).in('status', ['queued', 'processing']);
+  const msg = lowCreditMessage(st.balance.balance, count ?? 0);
+  if (!msg) return;
+  lastLowCreditAlert = nowMs;
+  await notifyAdmins({ title: `${st.name} 3D credits are low`, message: msg, type: 'admin', link: links.admin('models'), essential: true });
+}
+
 export function startModelWorker() {
   if ((process.env.MODEL3D_WORKER || 'on').toLowerCase() === 'off') return;
   const t = setInterval(() => { void workerTick(); }, 10_000);
   t.unref?.();
+  const c = setInterval(() => { void checkCredits().catch(() => undefined); }, 60 * 60_000);
+  c.unref?.();
+  setTimeout(() => { void checkCredits().catch(() => undefined); }, 90_000).unref?.();
   console.log(`[model3d] worker started (provider: ${activeModelProvider().name}, ready: ${activeModelProvider().configured()})`);
 }

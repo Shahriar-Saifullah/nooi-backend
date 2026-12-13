@@ -1361,7 +1361,7 @@ export async function getVendorDirectory(req: AuthRequest, res: Response) {
       .from('vendor_profiles')
       .select(`
         id, business_name, store_name, business_email, city, country,
-        category, fulfillment_type, status, payout_connected,
+        category, fulfillment_type, status, payout_connected, is_test,
         legal_documents, verified_at, decided_at
       `)
       .in('status', ['approved', 'suspended']);
@@ -1472,6 +1472,7 @@ export async function getVendorDirectory(req: AuthRequest, res: Response) {
         fulfillment_type: v.fulfillment_type,
         status: v.status,
         payout_connected: v.payout_connected,
+        is_test: Boolean(v.is_test),
         document_count: docs.length,
         storefronts: storefronts.map(r => ({ id: r.id, name: r.name })),
         // Several storefronts could carry different rates; show the range
@@ -2534,6 +2535,44 @@ export async function markShipmentDelivered(req: AuthRequest, res: Response) {
     return res.json({ success: true, message: 'Marked delivered' });
   } catch (err) {
     console.error('markShipmentDelivered error:', err);
+    return res.status(500).json({ success: false, error: 'Internal server error' });
+  }
+}
+
+/**
+ * router.post('/vendors/:id/test', requireAdmin, setTestVendor)  { is_test: boolean }
+ * Test vendors (client brief bug #14): every live listing of theirs is taken
+ * off sale, and put back exactly as it was when the flag is cleared.
+ */
+export async function setTestVendor(req: AuthRequest, res: Response) {
+  try {
+    const vendorId = req.params.id as string;
+    const isTest = req.body?.is_test === true;
+    const { error } = await supabase.from('vendor_profiles').update({ is_test: isTest }).eq('id', vendorId);
+    if (error) return res.status(400).json({ success: false, error: error.message });
+    const { data: stores } = await supabase.from('retailers').select('id').eq('vendor_id', vendorId);
+    const storeIds = (stores || []).map((r: any) => r.id);
+    let changed = 0;
+    if (storeIds.length) {
+      const { data: rows } = await supabase.from('products').select('id, listing_status, specs_json').in('retailer_id', storeIds);
+      for (const p of rows || []) {
+        const specs = { ...((p as any).specs_json || {}) };
+        if (isTest && p.listing_status === 'approved') {
+          specs.hidden_as_test = true;
+          await supabase.from('products').update({ listing_status: 'deactivated', specs_json: specs }).eq('id', p.id);
+          changed++;
+        } else if (!isTest && specs.hidden_as_test) {
+          delete specs.hidden_as_test;
+          await supabase.from('products').update({ listing_status: 'approved', specs_json: specs }).eq('id', p.id);
+          changed++;
+        }
+      }
+    }
+    await audit(req, isTest ? 'vendor.marked_test' : 'vendor.unmarked_test', 'vendor', vendorId,
+      `${isTest ? 'Marked as test vendor' : 'No longer a test vendor'}: ${changed} listing${changed === 1 ? '' : 's'} ${isTest ? 'hidden' : 'back on sale'}`);
+    return res.json({ success: true, data: { is_test: isTest, listings_changed: changed } });
+  } catch (err) {
+    console.error('setTestVendor error:', err);
     return res.status(500).json({ success: false, error: 'Internal server error' });
   }
 }
