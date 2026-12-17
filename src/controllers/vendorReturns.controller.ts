@@ -10,7 +10,7 @@ import { AuthRequest } from '../types';
 import { notifyAdmins, links } from '../services/notifications.service';
 import { getSettings } from '../services/settings.service';
 import { countryCode, isSaudi } from '../services/vendorCountry';
-import { CLAIM_STATUS, DEFAULT_RETURN_SHIPPING_RULE, cleanVendorResponse, returnSteps } from '../services/vendorReturns';
+import { CLAIM_STATUS, DEFAULT_RETURN_SHIPPING_RULE, DEFAULT_RETURN_SHIPPING_RULE_ZH, cleanVendorResponse, returnSteps, returnStepsZh } from '../services/vendorReturns';
 
 async function myItemIds(vendorId: string) {
   const { data: stores } = await supabase.from('retailers').select('id').eq('vendor_id', vendorId);
@@ -60,7 +60,10 @@ export async function getVendorReturns(req: AuthRequest, res: Response) {
         rules: {
           window_days: settings.return_window_days,
           steps: returnSteps(settings.return_window_days, isSaudi(countryCode(vp?.country))),
+          steps_zh: returnStepsZh(settings.return_window_days, isSaudi(countryCode(vp?.country))),
           return_shipping: settings.return_shipping_rule || DEFAULT_RETURN_SHIPPING_RULE,
+          // an admin-written rule is shown as written; the default has a Chinese version
+          return_shipping_zh: settings.return_shipping_rule ? null : DEFAULT_RETURN_SHIPPING_RULE_ZH,
           return_shipping_decided: !!settings.return_shipping_rule,
         },
       },

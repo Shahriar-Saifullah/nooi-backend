@@ -80,7 +80,8 @@ describe('kitchen price list', () => {
       style: { frontStyle: 'slab', handleStyle: 'none', front: '#f6f4ef', countertop: 'granite-black', hardware: 'chrome' },
     }, DEFAULT_KITCHEN_PRICES);
     // 0.6×1600 + 0.6×3600 + 0.6×1300 + countertop 0.6×900 (not over the tower)
-    expect(q.subtotal).toBe(960 + 2160 + 780 + 540);
+    // + one finished side: the tower's side shows above the base unit (client round 2, K7)
+    expect(q.subtotal).toBe(960 + 2160 + 780 + 540 + 350);
     expect(q.install).toBe(Math.round(q.subtotal * 12) / 100);
     expect(q.total).toBe(Math.round((q.subtotal + q.install) * 1.15 * 100) / 100);
   });

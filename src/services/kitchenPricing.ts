@@ -1,5 +1,5 @@
 /**
- * Kitchen price list and quote — src/services/kitchenPricing.ts
+ * Kitchen price list and quote — lib/kitchen/pricing.ts
  * ============================================================================
  * Nooi's own price list (admin → Settings → Kitchen prices), not a vendor's:
  * kitchens are quoted by the linear metre, the way kitchen makers price them,
@@ -10,10 +10,11 @@
  *   countertop   SAR per metre, by material (over every base cabinet)
  *   fronts       style and finish multiply the cabinet price
  *   handles      SAR per handle, by style × hardware factor
+ *   finishing    SAR per end panel / finished side and per filler (client round 2, K7)
  *   appliances   SAR per unit, only when the client asks for them
  *   install      a percentage of everything else
  *
- * SAME FILE as the frontend's lib/kitchen/pricing.ts — change both.
+ * SAME FILE as the backend's src/services/kitchenPricing.ts — change both.
  * Pure, no imports, so both sides can share it as-is.
  */
 
@@ -55,6 +56,10 @@ export interface KitchenPriceList {
   appliance_unit: Partial<Record<KitchenModuleKind, number>>;
   /** % of the total, for delivery and fitting */
   install_percent: number;
+  /** SAR per finished end panel or finished cabinet side */
+  end_panel_unit: number;
+  /** SAR per filler (corner or against a wall) */
+  filler_unit: number;
 }
 
 export const DEFAULT_KITCHEN_PRICES: KitchenPriceList = {
@@ -93,6 +98,8 @@ export const DEFAULT_KITCHEN_PRICES: KitchenPriceList = {
     "fridge-single": 3500,
   },
   install_percent: 12,
+  end_panel_unit: 350,
+  filler_unit: 150,
 };
 
 const LIMIT = 1_000_000;
@@ -128,15 +135,43 @@ export function cleanKitchenPrices(raw: unknown): KitchenPriceList {
     hardware_factor: rec(r.hardware_factor, d.hardware_factor, 10, false),
     appliance_unit: rec(r.appliance_unit, d.appliance_unit as Record<string, number>, LIMIT, false) as KitchenPriceList["appliance_unit"],
     install_percent: num(r.install_percent, d.install_percent, 100),
+    end_panel_unit: num(r.end_panel_unit, d.end_panel_unit),
+    filler_unit: num(r.filler_unit, d.filler_unit),
   };
 }
 
 // ── Quote ───────────────────────────────────────────────────────────────────
 
-export interface QuoteModule { kind: KitchenModuleKind | string; width: number; upper: "cabinet" | "hood" | null }
+export interface QuoteModule {
+  kind: KitchenModuleKind | string; width: number; upper: "cabinet" | "hood" | null;
+  /** a blind corner unit: priced and handled as a door cabinet (one door, one handle) */
+  blindCorner?: boolean;
+}
 export interface QuoteInput {
   runs: { modules: QuoteModule[] }[];
   style: { frontStyle: string; handleStyle: string; front: string; countertop: string; hardware: string };
+  /**
+   * End panels / finished sides and fillers, when the caller has worked
+   * them out from the plan (the order pack's count). Without it, the sides
+   * that show inside each run are counted from the units alone.
+   */
+  finishing?: { endPanels: number; fillers: number };
+}
+
+/** Sides that show inside the runs, from the units alone: a tall unit beside a lower one, any unit beside the fridge space. */
+export function finishingFromUnits(runs: { modules: QuoteModule[] }[]): { endPanels: number; fillers: number } {
+  let endPanels = 0;
+  for (const r of runs) {
+    r.modules.forEach((m, i) => {
+      if (m.kind === "fridge-single" || m.kind === "dishwasher") return;
+      for (const n of [r.modules[i - 1], r.modules[i + 1]]) {
+        if (!n) continue;
+        const tall = TALL_KINDS.has(m.kind as KitchenModuleKind), nTall = TALL_KINDS.has(n.kind as KitchenModuleKind);
+        if (n.kind === "fridge-single" || (tall && !nTall)) endPanels++;
+      }
+    });
+  }
+  return { endPanels, fillers: 0 };
 }
 
 export interface QuoteLine {
@@ -164,9 +199,9 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 /** How many handles a module's fronts carry (doors / drawers). */
 export function handlesFor(m: QuoteModule): number {
   let n = 0;
-  switch (m.kind) {
+  switch (m.blindCorner ? "base-door" : m.kind) {
     case "drawer-base": n = 3; break;
-    case "base-door":
+    case "base-door": n = m.blindCorner ? 1 : m.width > 0.5 ? 2 : 1; break;
     case "sink-base": n = m.width > 0.5 ? 2 : 1; break;
     case "tall-pantry": n = m.width > 0.5 ? 2 : 1; break;
     case "oven-tower": n = 2; break;
@@ -223,7 +258,7 @@ export function quoteKitchen(
 
   // cabinets by kind (cooktop bases share a line)
   for (const m of mods) {
-    const kind = m.kind as KitchenModuleKind;
+    const kind = (m.blindCorner ? "base-door" : m.kind) as KitchenModuleKind;
     const rate = (prices.cabinet_per_m[kind] ?? prices.cabinet_per_m["base-door"]) * factor;
     const key = kind === "cooktop-induction" ? "cab:cooktop-gas" : `cab:${kind}`;
     add(key, KIND_LABEL[kind] ?? "Cabinets", m.width, "m", rate);
@@ -238,6 +273,11 @@ export function quoteKitchen(
   const topM = mods.filter(m => !TALL_KINDS.has(m.kind as KitchenModuleKind)).reduce((a, m) => a + m.width, 0);
   const topRate = prices.countertop_per_m[data.style.countertop] ?? prices.countertop_default_per_m;
   add("countertop", `Countertop${opts.countertopName ? ` (${opts.countertopName})` : ""}`, topM, "m", topRate);
+
+  // end panels, finished sides and fillers (K7)
+  const fin = data.finishing ?? finishingFromUnits(data.runs);
+  add("end-panels", "End panels and finished sides", fin.endPanels, "pcs", (prices.end_panel_unit ?? 0) * factor);
+  add("fillers", "Fillers", fin.fillers, "pcs", prices.filler_unit ?? 0);
 
   // handles
   const handleRate = (prices.handle_unit[data.style.handleStyle] ?? 0) * (prices.hardware_factor[data.style.hardware] ?? 1);

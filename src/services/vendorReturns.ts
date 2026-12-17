@@ -29,6 +29,22 @@ export function returnSteps(windowDays: number, saudi: boolean): string[] {
   ];
 }
 
+/** The same steps in Simplified Chinese, for factories using 中文 (client round 2, D2). */
+export function returnStepsZh(windowDays: number, saudi: boolean): string[] {
+  return [
+    `买家可在收货后 ${windowDays} 天内提出退货申请，并附上照片。按单生产和定制尺寸的商品，只有在到货时有质量问题、损坏或与订单不符时才可申请。`,
+    '每个申请都会显示在这里，并通知您。请在 3 个工作日内提交您的意见：您对照片的看法，以及您自己的生产或质检照片。',
+    'Nooi 会作出决定：退款、更换或维修，或驳回申请。结果会在这里通知您。',
+    saudi
+      ? '如需退回商品，由 Nooi 安排从买家处取件并送回给您。'
+      : '商品通常不会退回国外。Nooi 会与您商定在当地维修、寄送替换配件或退款。',
+    '如果买家获得退款，该金额将从您该商品的收入中扣除。',
+  ];
+}
+
+export const DEFAULT_RETURN_SHIPPING_RULE_ZH =
+  '退货运费由谁承担，Nooi 会逐个申请决定，并在寄回任何商品之前通知您。未经您同意，不会把任何商品退回给您。';
+
 export function cleanVendorResponse(body: any, userId: string, now = new Date()): { note: string; at: string; by: string } | { error: string } {
   const note = String(body?.note ?? '').trim().slice(0, 2000);
   if (note.length < 10) return { error: 'Add at least a sentence (10 characters) so Nooi understands your side.' };

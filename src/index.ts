@@ -25,6 +25,7 @@ import renderRoutes         from './routes/render.routes';
 import tourRoutes           from './routes/tour.routes';
 import factoryRoutes        from './routes/factory.routes';
 import { sweepDocumentReminders } from './controllers/vendorSettings.controller';
+import { sweepOverdueReviews } from './services/reviewAlerts';
 import { errorHandler }     from './middleware/errorHandler';
 import { startModelWorker } from './services/model3d';
 import { stripeWebhookHandler, moyasarWebhookHandler } from './controllers/orders.controller';
@@ -90,6 +91,10 @@ if (process.env.NODE_ENV !== 'test') {
   const sweep = () => sweepDocumentReminders().catch(err => console.error('[documents] reminder sweep failed', err?.message || err));
   setTimeout(sweep, 60_000);
   setInterval(sweep, 12 * 60 * 60 * 1000).unref();
+  // listings waiting longer than the review time vendors are told (D3)
+  const reviews = () => sweepOverdueReviews().catch(err => console.error('[listings] overdue review sweep failed', err?.message || err));
+  setTimeout(reviews, 90_000);
+  setInterval(reviews, 3 * 60 * 60 * 1000).unref();
 }
 
 export default app;

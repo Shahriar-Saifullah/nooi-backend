@@ -14,6 +14,7 @@ import { cancelWholeOrder, cancelShipment, shipmentRefundAmount } from '../servi
 import { getSettings, validateSettingsPatch, clearSettingsCache, fxOf, legalDetailsMissing } from '../services/settings.service';
 import { repriceForeignListings, type RepriceResult } from '../services/fxReprice';
 import { implausibleSize, listingCm } from '../services/model3d/sizeCheck';
+import { shippingMissing } from '../services/vendorCountry';
 import { autoQueueOnApprove } from '../services/model3d';
 import { storeTicketPhotos, removeTicketPhotos, withSignedPhotos, AttachmentError, type Attachment } from '../services/supportAttachments.service';
 import { notify as notifyUser, notifyOrderVendors, links, type NotificationType } from '../services/notifications.service';
@@ -110,6 +111,17 @@ export async function decideListing(req: AuthRequest, res: Response) {
     if (!rule) return res.status(400).json({ success: false, error: 'Unknown action' });
     if (rule.needsNote && note.length < 3) {
       return res.status(400).json({ success: false, error: 'Tell the vendor why — they will see this note.' });
+    }
+
+    // a factory outside Saudi Arabia must have its shipping terms set before going live (D5)
+    if (rule.to === 'approved') {
+      const { data: owner } = await supabase.from('products').select('retailers ( vendor_id )').eq('id', id).maybeSingle();
+      const vendorId = (owner as any)?.retailers?.vendor_id;
+      if (vendorId) {
+        const { data: vp } = await supabase.from('vendor_profiles').select('country, ships_from, incoterm').eq('id', vendorId).maybeSingle();
+        const missing = shippingMissing(vp as any);
+        if (missing) return res.status(409).json({ success: false, error: `Can't go live yet: the vendor has not set its shipping terms. ${missing} Ask the vendor to do this.` });
+      }
     }
 
     const now = new Date().toISOString();
