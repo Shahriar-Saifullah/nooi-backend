@@ -42,6 +42,13 @@ async function handoverMode(vendorId: string) {
   return !isSaudi(countryCode(data?.country));
 }
 
+/** The factory's own handover terms and port, shown on every order it receives (D5). */
+async function shippingTerms(vendorId: string) {
+  const { data } = await supabase.from('vendor_profiles').select('country, ships_from, incoterm').eq('id', vendorId).maybeSingle();
+  if (!data || isSaudi(countryCode(data.country))) return null;
+  return { incoterm: data.incoterm ?? null, city: data.ships_from?.city ?? null, port: data.ships_from?.port ?? null };
+}
+
 const notFound = (res: Response) => res.status(404).json({ success: false, error: 'Shipment not found' });
 
 export async function getFactoryOrder(req: AuthRequest, res: Response) {
@@ -60,6 +67,7 @@ export async function getFactoryOrder(req: AuthRequest, res: Response) {
       photos: photos.map(p => ({ ...p, url: urls[p.path] ?? null })),
       handover: s.handover ?? null,
       handover_mode: await handoverMode(req.user!.id),
+      terms: await shippingTerms(req.user!.id),
       can_hand_over: PRE_DISPATCH.includes(s.shipment_status),
       shipment_status: s.shipment_status,
     },

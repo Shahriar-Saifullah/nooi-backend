@@ -169,6 +169,18 @@ export function cleanShipping(raw: any, code: string): { delivery_regions: strin
   return { delivery_regions: [], ships_from: { city, port }, incoterm };
 }
 
+/**
+ * What a vendor outside Saudi Arabia still has to set before a listing can go
+ * live (client round 2, D5): the city it ships from, FOB / EXW, and the port
+ * for FOB. Saudi vendors: nothing (their delivery regions are optional here).
+ */
+export function shippingMissing(vp: { country?: string | null; ships_from?: { city?: string; port?: string } | null; incoterm?: string | null } | null): string | null {
+  if (!vp || isSaudi(countryCode(vp.country))) return null;
+  const city = String(vp.ships_from?.city ?? '').trim(), port = String(vp.ships_from?.port ?? '').trim();
+  if (!city || !vp.incoterm || (vp.incoterm === 'FOB' && !port)) return 'Set "Ships from", the port and the handover terms (FOB or EXW) in Settings → Store profile first.';
+  return null;
+}
+
 // ── payout accounts ─────────────────────────────────────────────────────────
 
 /** International bank details (non-Saudi vendors): checked loosely, a person verifies them. */
@@ -179,6 +191,9 @@ export function cleanInternationalAccount(raw: any): { row?: Record<string, stri
   const swift = s('swift_bic', 11).replace(/\s+/g, '').toUpperCase();
   const phone = s('phone', 24).replace(/[^\d+]/g, '');
   const city = s('city', 80), bankCountry = s('bank_country', 2).toUpperCase();
+  // the currency the account receives (client round 2, D7); RMB accounts take CNY
+  const cur = s('receive_currency', 3).toUpperCase().replace('RMB', 'CNY');
+  const receiveCurrency = ['CNY', 'USD', 'SAR'].includes(cur) ? cur : (bankCountry === 'CN' ? 'CNY' : 'USD');
   if (holder.length < 2) return { error: 'Enter the account holder name exactly as the bank has it.' };
   if (bank.length < 2) return { error: 'Enter the bank name.' };
   if (address.length < 5) return { error: 'Enter the bank address.' };
@@ -186,7 +201,7 @@ export function cleanInternationalAccount(raw: any): { row?: Record<string, stri
   if (!/^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(swift)) return { error: 'Enter a valid SWIFT/BIC code (8 or 11 characters).' };
   if (!/^\+\d{7,15}$/.test(phone)) return { error: 'Enter the phone number with the country code, e.g. +86 138 0000 0000.' };
   if (!/^[A-Z]{2}$/.test(bankCountry)) return { error: 'Choose the bank\'s country.' };
-  return { row: { account_holder: holder, bank_name: bank, bank_address: address, account_number: account, swift_bic: swift, mobile: phone, city: city || '—', bank_country: bankCountry } };
+  return { row: { account_holder: holder, bank_name: bank, bank_address: address, account_number: account, swift_bic: swift, mobile: phone, city: city || '—', bank_country: bankCountry, receive_currency: receiveCurrency } };
 }
 
 export const maskAccount = (a: string) => (a ? `•••• ${a.slice(-4)}` : '');

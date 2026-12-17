@@ -8,6 +8,8 @@ import { notify, notifyAdmins, links } from '../services/notifications.service';
 import { UpdateVendorProfileInput } from '../schemas/auth.schema';
 import { cleanInternationalAccount, countryCode, isSaudi, maskAccount } from '../services/vendorCountry';
 import { isoDay, statementCsv, statementRows } from '../services/vendorStatement';
+import { getSettings, fxOf } from '../services/settings.service';
+import { fxFactor, fromSar } from '../services/fx';
 
 export async function getVendorProfile(req: AuthRequest, res: Response) {
   try {
@@ -603,7 +605,7 @@ export async function getVendorPayments(req: AuthRequest, res: Response) {
 
     const [{ data: rows, error }, { data: payouts }, { data: acct }, { data: rates }] = await Promise.all([
       supabase.from('vendor_earnings')
-        .select('id, order_id, order_item_id, kind, gross_minor, commission_rate, commission_minor, net_minor, status, payout_id, created_at, payable_at, paid_at, note, orders ( order_number, approved_at )')
+        .select('id, order_id, order_item_id, kind, gross_minor, commission_rate, commission_minor, net_minor, status, payout_id, created_at, payable_at, paid_at, note, orders ( order_number, approved_at ), order_items ( vendor_currency, fx_factor )')
         .eq('vendor_id', vendorId)
         .order('created_at', { ascending: false })
         .limit(500),
@@ -618,6 +620,27 @@ export async function getVendorPayments(req: AuthRequest, res: Response) {
     if (error) return res.status(400).json({ success: false, error: error.message });
 
     const sum = summarise((rows || []) as any);
+    // the factory's own currency (client round 2, D4): each line at the rate
+    // locked when its order was placed; lines without one at today's rate
+    const [{ data: vp }, settings] = await Promise.all([
+      supabase.from('vendor_profiles').select('country').eq('id', vendorId).maybeSingle(),
+      getSettings(),
+    ]);
+    const code = countryCode(vp?.country);
+    const lineCur = (rows || []).map((r: any) => r.order_items?.vendor_currency).find((c: any) => c && c !== 'SAR');
+    const vendorCurrency = lineCur ?? (code === 'CN' ? 'CNY' : code === 'SA' ? 'SAR' : 'USD');
+    const todayFactor = fxFactor(vendorCurrency, fxOf(settings));
+    const factorOf = (r: any) => (r.order_items?.vendor_currency === vendorCurrency && Number(r.order_items?.fx_factor) > 0 ? Number(r.order_items.fx_factor) : todayFactor);
+    const inCur = (minor: number, r: any) => fromSar(minor / 100, factorOf(r));
+    const vb = { pending: 0, payable: 0, in_payout: 0, paid: 0, gross_sales: 0, commission: 0 };
+    for (const r of (rows || []) as any[]) {
+      if (r.status === 'reversed') continue;
+      const net = inCur(Number(r.net_minor), r);
+      if (r.status in vb) (vb as any)[r.status] += net;
+      vb.gross_sales += inCur(Number(r.gross_minor), r);
+      vb.commission += inCur(Number(r.commission_minor), r);
+    }
+    for (const k of Object.keys(vb)) (vb as any)[k] = Math.round((vb as any)[k] * 100) / 100;
     const lines = (rows || []).map((r: any) => ({
       id: r.id,
       order_id: r.order_id,
@@ -627,6 +650,10 @@ export async function getVendorPayments(req: AuthRequest, res: Response) {
       commission_rate: Number(r.commission_rate),
       commission: fromMinor(Number(r.commission_minor)),
       net: fromMinor(Number(r.net_minor)),
+      // the same in the factory's currency
+      gross_vendor: inCur(Number(r.gross_minor), r),
+      commission_vendor: inCur(Number(r.commission_minor), r),
+      net_vendor: inCur(Number(r.net_minor), r),
       status: r.status,
       // Why a pending line is not payable yet — the question vendors ask.
       waiting_for: r.status !== 'pending' ? null
@@ -641,6 +668,10 @@ export async function getVendorPayments(req: AuthRequest, res: Response) {
       success: true,
       data: {
         currency: 'SAR',
+        vendor_currency: vendorCurrency,
+        balance_vendor: vb,
+        // FOB / EXW factories hand over to Nooi and charge no delivery
+        charges_shipping: isSaudi(code),
         hold_days: await payoutHoldDays(),
         balance: {
           pending: fromMinor(sum.pending_minor),
@@ -826,6 +857,7 @@ function publicAccount(data: any) {
     account_masked: intl ? maskAccount(data.account_number) : null,
     swift_bic: intl ? data.swift_bic : null,
     bank_name: data.bank_name, bank_address: intl ? data.bank_address : null, bank_country: data.bank_country ?? null,
+    receive_currency: intl ? (data.receive_currency ?? null) : 'SAR',
     mobile: data.mobile, city: data.city, verified: Boolean(data.verified_at), updated_at: data.updated_at,
   };
 }
