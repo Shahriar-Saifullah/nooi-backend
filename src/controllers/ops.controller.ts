@@ -63,6 +63,7 @@ export async function listListings(req: AuthRequest, res: Response) {
       .order(tab === 'pending' ? 'submitted_at' : 'created_at', { ascending: tab === 'pending' })
       .limit(100);
     if ((LISTING_TABS as readonly string[]).includes(tab)) q = q.eq('listing_status', tab);
+    else q = q.neq('listing_status', 'draft');           // a factory's drafts are private until sent for review (M18)
     if (search) q = q.ilike('title', `%${search}%`);
     const { data, error } = await q;
     if (error) return res.status(400).json({ success: false, error: error.message });
