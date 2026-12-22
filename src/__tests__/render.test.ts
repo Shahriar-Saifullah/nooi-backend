@@ -117,3 +117,13 @@ describe('applyProviderUpdate', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 });
+
+describe('render server refusals (RunPod)', () => {
+  const { ProviderError, dispatchMessage } = require('../services/render.service');
+  it('tells the user what kind of problem it is, and keeps RunPod\'s words for us', () => {
+    expect(dispatchMessage(new ProviderError(409, 'RunPod 409: endpoint is throttled'))).toMatch(/busy or unavailable/);
+    expect(dispatchMessage(new ProviderError(401, 'RunPod 401'))).toMatch(/not set up correctly/);
+    expect(dispatchMessage(new ProviderError(404, 'RunPod 404'))).toMatch(/could not be found/);
+    expect(dispatchMessage(new Error('scene link: missing'))).toMatch(/did not accept the job/);
+  });
+});

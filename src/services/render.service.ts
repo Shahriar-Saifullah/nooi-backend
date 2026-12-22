@@ -298,9 +298,44 @@ export async function dispatch(job: { id: string; user_id: string; project_id: s
       policy: { executionTimeout: (limit + 60) * 1000, ttl: 30 * 60 * 1000 },
     }),
   });
-  const body: any = await res.json().catch(() => ({}));
-  if (!res.ok || !body?.id) throw new Error(`RunPod: ${res.status} ${body?.error ?? ''}`.trim());
+  // keep RunPod's own words: a bare "409" told us nothing about why it refused
+  const text = await res.text().catch(() => '');
+  let body: any = {};
+  try { body = text ? JSON.parse(text) : {}; } catch { /* not JSON */ }
+  if (!res.ok || !body?.id) {
+    const why = String(body?.error ?? body?.message ?? body?.detail ?? text ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    throw new ProviderError(res.status, `RunPod ${res.status}${why ? `: ${why}` : ''}`);
+  }
   return { providerJobId: String(body.id), resultPath: out };
+}
+
+/** RunPod refused or could not take a job; `status` is its HTTP status. */
+export class ProviderError extends Error {
+  status: number;
+  constructor(status: number, message: string) { super(message); this.name = 'ProviderError'; this.status = status; }
+}
+
+/** What to tell the user when the render server refuses a job. */
+export function dispatchMessage(err: unknown): string {
+  const status = err instanceof ProviderError ? err.status : 0;
+  if (status === 401 || status === 403) return 'The render server is not set up correctly. Nooi has been told.';
+  if (status === 404) return 'The render server could not be found. Nooi has been told.';
+  if (status === 409 || status === 429 || status >= 500) return 'The render server is busy or unavailable right now. Please try again in a few minutes.';
+  return 'The render server did not accept the job. Please try again.';
+}
+
+/**
+ * The endpoint's health as RunPod reports it (workers ready, idle, throttled,
+ * unhealthy; jobs in queue). For admins, so the set-up can be checked
+ * without sharing the API key.
+ */
+export async function providerHealth(): Promise<{ status: number; body: unknown }> {
+  const cfg = renderConfig();
+  const res = await fetch(`${RUNPOD}/${cfg.endpointId}/health`, { headers: { Authorization: `Bearer ${cfg.apiKey}` } });
+  const text = await res.text().catch(() => '');
+  let body: unknown = text;
+  try { body = JSON.parse(text); } catch { /* keep the text */ }
+  return { status: res.status, body };
 }
 
 export async function providerStatus(providerJobId: string) {
