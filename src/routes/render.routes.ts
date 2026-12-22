@@ -10,12 +10,12 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { requireAuth } from '../middleware/auth.middleware';
+import { requireAdmin, requireAuth } from '../middleware/auth.middleware';
 import { AuthRequest } from '../types';
 import { supabase } from '../services/supabase';
 import {
-  BUCKET, SHA256, applyProviderUpdate, cleanQuality, cleanSpec, dispatch, fileExists, limitReason,
-  providerStatus, publicJob, renderConfigured, scenePath, secretMatches, usageFor,
+  BUCKET, SHA256, applyProviderUpdate, cleanQuality, cleanSpec, dispatch, dispatchMessage, fileExists, limitReason,
+  providerHealth, providerStatus, publicJob, renderConfigured, scenePath, secretMatches, usageFor,
 } from '../services/render.service';
 
 const router = Router();
@@ -35,6 +35,23 @@ async function ownJob(id: string, userId: string) {
   const { data } = await supabase.from('render_jobs').select('*').eq('id', id).eq('user_id', userId).maybeSingle();
   return data;
 }
+
+/**
+ * GET /renders/health — admins only: the render endpoint as RunPod sees it
+ * (workers, queue), and the reason of the last failed jobs. Before /:id.
+ */
+router.get('/health', requireAdmin, async (_req: Request, res: Response) => {
+  if (!renderConfigured()) return res.status(503).json({ success: false, error: NOT_SET_UP });
+  try {
+    const [health, { data: failed }] = await Promise.all([
+      providerHealth(),
+      supabase.from('render_jobs').select('id, kind, quality, error, created_at').eq('status', 'failed').order('created_at', { ascending: false }).limit(5),
+    ]);
+    return res.json({ success: true, data: { endpoint: process.env.RUNPOD_RENDER_ENDPOINT_ID, runpod: health, last_failed: failed ?? [] } });
+  } catch (err: any) {
+    return res.status(502).json({ success: false, error: `Could not reach RunPod: ${err?.message || err}` });
+  }
+});
 
 // RunPod's callback. Before /:id so "webhook" is not taken for an id.
 router.post('/webhook', async (req: Request, res: Response) => {
@@ -119,7 +136,7 @@ router.post('/:id/start', requireAuth, async (req: AuthRequest, res: Response) =
     } catch (err: any) {
       console.error('[renders] dispatch', err?.message);
       await supabase.from('render_jobs').update({ status: 'failed', error: String(err?.message).slice(0, 500), finished_at: new Date().toISOString() }).eq('id', job.id);
-      return res.status(502).json({ success: false, error: 'The render server did not accept the job. Please try again.' });
+      return res.status(502).json({ success: false, error: dispatchMessage(err) });
     }
   } catch (err: any) {
     console.error('[renders] start', err?.message);
