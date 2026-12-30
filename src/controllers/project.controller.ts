@@ -298,8 +298,8 @@ export async function createProject(req: AuthRequest, res: Response) {
       .single();
 
     const plan = profile?.plan ?? 'free';
-    const limits: Record<string, number> = { free: 50, starter: 10, pro: Infinity };
-    const limit = limits[plan] ?? 50;
+    const limits: Record<string, number> = { free: 60, starter: 10, pro: Infinity };
+    const limit = limits[plan] ?? 60;
 
     if (limit !== Infinity) {
       const { count } = await supabase
